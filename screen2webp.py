@@ -64,6 +64,69 @@ def dpi_scale():
         return 1.0
 
 
+def monitors():
+    """모니터마다 (x, y, w, h, 배율). 배율 1.0 = 100%"""
+    out = []
+
+    def cb(hmon, hdc, rect, data):
+        r = rect.contents
+        dx, dy = ctypes.c_uint(96), ctypes.c_uint(96)
+        try:
+            ctypes.windll.shcore.GetDpiForMonitor(ctypes.c_void_p(hmon), 0, ctypes.byref(dx), ctypes.byref(dy))
+        except Exception:
+            dx.value = round(dpi_scale() * 96)
+        out.append((r.left, r.top, r.right - r.left, r.bottom - r.top, (dx.value or 96) / 96))
+        return 1
+
+    proc = ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(wintypes.RECT), ctypes.c_void_p)(cb)
+    user32.EnumDisplayMonitors(None, None, proc, 0)
+    return out or [(*virtual_screen(), dpi_scale())]
+
+
+def _overlap(a, b):
+    """두 사각형 (x, y, w, h)이 겹치는 넓이"""
+    w = min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0])
+    h = min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1])
+    return w * h if w > 0 and h > 0 else 0
+
+
+def home_monitor(region, mons):
+    """영역이 가장 넓게 걸친 모니터. 어느 모니터에도 안 걸치면 None"""
+    best = max(mons, key=lambda m: _overlap(region, m[:4]))
+    return best if _overlap(region, best[:4]) else None
+
+
+def clip_region(region, mons):
+    """모니터 밖으로 나간 부분을 잘라 낸 영역(밖은 검게 찍힌다). 화면에 걸친 데가 없으면 None"""
+    if region[2] <= 0 or region[3] <= 0 or not home_monitor(region, mons):
+        return None
+    x0, y0 = min(m[0] for m in mons), min(m[1] for m in mons)
+    x1, y1 = max(m[0] + m[2] for m in mons), max(m[1] + m[3] for m in mons)
+    x, y, w, h = region
+    cx, cy = max(x, x0), max(y, y0)
+    return cx, cy, min(x + w, x1) - cx, min(y + h, y1) - cy
+
+
+def place_bar(region, bw, bh, mons, T=3, gap=6):
+    """정지 띠(bw x bh)의 왼쪽 위 자리. 영역과 테두리(T)를 건드리지 않고 한 모니터 안에 다 들어가는 곳을 찾는다.
+
+    영역이 가장 넓게 걸친 모니터부터, 모니터마다 영역의 아래 → 위 → 오른쪽 → 왼쪽을 본다. 없으면 None
+    (영역 안에 두면 찍히므로 자리가 없을 때는 띄우지 않는다)."""
+    x, y, w, h = region
+    keep = (x - T, y - T, w + 2 * T, h + 2 * T)
+    for m in sorted(mons, key=lambda m: -_overlap(region, m[:4])):
+        mx, my, mw, mh = m[:4]
+        if bw > mw or bh > mh:
+            continue
+        fx = lambda v: max(mx, min(v, mx + mw - bw))  # 모니터 안으로 당긴다
+        fy = lambda v: max(my, min(v, my + mh - bh))
+        bx, by = fx(x + w - bw), fy(y + h - bh)  # 영역의 오른쪽 아래 모서리에 맞춘다
+        for spot in ((bx, fy(y + h + T + gap)), (bx, fy(y - T - gap - bh)), (fx(x + w + T + gap), by), (fx(x - T - gap - bw), by)):
+            if not _overlap(keep, (*spot, bw, bh)):  # 당겨서 영역에 닿았으면 그쪽에는 자리가 없는 것
+                return spot
+    return None
+
+
 # ───────── 단축키 ─────────
 _VK = {"esc": 0x1B, "space": 0x20, "enter": 0x0D, "pause": 0x13, "scrolllock": 0x91, "printscreen": 0x2C}
 _MOD = {"alt": 1, "ctrl": 2, "shift": 4, "win": 8}
@@ -116,11 +179,14 @@ class Hotkey:
 
 # ───────── 녹화 ─────────
 class Recorder:
-    def __init__(self, region, fps=8.0, cursor=True, clicks=True):
+    def __init__(self, region, fps=8.0, cursor=True, clicks=True, scale=None):
         self.x, self.y, self.w, self.h = region
         self.gap = 1.0 / fps
         self.cursor, self.clicks = cursor, clicks
-        self.scale = dpi_scale()
+        if scale is None:  # 그려 넣는 커서의 크기는 영역이 있는 모니터의 배율을 따른다(모니터마다 배율이 다를 수 있다)
+            home = home_monitor(region, monitors())
+            scale = home[4] if home else dpi_scale()
+        self.scale = scale
         self.frames = []  # [zlib으로 누른 RGB 바이트, 찍은 시각]
         self.stop = threading.Event()
         self.t0 = self.t_end = None
@@ -229,7 +295,6 @@ def pick_region(tk):
 
 def record_with_ui(tk, rec, key, seconds, save):
     """녹화하는 동안 영역 둘레에 빨간 테두리와, 영역 밖에 정지 버튼이 든 작은 띠를 띄운다(둘 다 영역 밖이라 찍히지 않는다)."""
-    vx, vy, vw, vh = virtual_screen()
     x, y, w, h = rec.x, rec.y, rec.w, rec.h
     root = tk.Tk()
     root.withdraw()
@@ -244,7 +309,8 @@ def record_with_ui(tk, rec, key, seconds, save):
     bar.overrideredirect(True)
     bar.attributes("-topmost", True)
     bar.configure(bg="#202124")
-    info = tk.Label(bar, text="● 녹화 중", fg="white", bg="#202124", font=("Malgun Gothic", 10, "bold"), padx=10, pady=6)
+    WIDEST = "● 녹화 중  9999.9초 · 99999프레임"
+    info = tk.Label(bar, text=WIDEST, fg="white", bg="#202124", font=("Malgun Gothic", 10, "bold"), padx=10, pady=6, anchor="w")
     info.pack(side="left")
     result = {"cancel": False, "info": None, "error": None}
     hk = Hotkey(key, rec.stop.set)
@@ -253,24 +319,26 @@ def record_with_ui(tk, rec, key, seconds, save):
         result["cancel"] = True
         rec.stop.set()
 
-    tk.Button(bar, text=f"■ 정지 ({key.upper()})" if hk.ok else "■ 정지", command=rec.stop.set, bg=RED, fg="white", relief="flat", font=("Malgun Gothic", 10, "bold"), padx=10).pack(side="left", padx=(0, 6), pady=5)
-    tk.Button(bar, text="취소", command=cancel, bg="#3c4043", fg="white", relief="flat", font=("Malgun Gothic", 10), padx=8).pack(side="left", padx=(0, 8), pady=5)
+    b_stop = tk.Button(bar, text=f"■ 정지 ({key.upper()})" if hk.ok else "■ 정지", command=rec.stop.set, bg=RED, fg="white", relief="flat", font=("Malgun Gothic", 10, "bold"), padx=10)
+    b_cancel = tk.Button(bar, text="취소", command=cancel, bg="#3c4043", fg="white", relief="flat", font=("Malgun Gothic", 10), padx=8)
+    b_cancel.pack(side="right", padx=(0, 8), pady=5)
+    b_stop.pack(side="right", padx=(0, 6), pady=5)
     bar.update_idletasks()
+    # 띠의 크기는 글자가 가장 길 때로 재서 못 박는다. 처음의 짧은 글자로 재면 시간 · 프레임 수가 붙으면서 띠가 넓어져 영역 안으로 들어간다(찍힌다)
     bw, bh = bar.winfo_reqwidth(), bar.winfo_reqheight()
-    below, above = y + h + T + 6, y - T - 6 - bh
-    if below + bh <= vy + vh:
-        by = below
-    elif above >= vy:
-        by = above
-    else:
-        by = None  # 영역이 화면을 위아래로 꽉 채웠다 — 띠를 띄울 자리가 없다(찍히면 안 된다)
-    if by is None:
+    info.configure(text="● 녹화 중")
+    spot = place_bar((x, y, w, h), bw, bh, monitors(), T)
+    if spot is None:  # 영역이 모니터를 전부 덮었다 — 띠를 띄울 자리가 없다(찍히면 안 된다)
         bar.withdraw()
-        print(f"정지 버튼을 띄울 자리가 없습니다. {key.upper()}로 멈추세요.", flush=True)
+        if not hk.ok and not seconds:  # 멈출 길이 하나도 없다
+            hk.close()
+            root.destroy()
+            raise SystemExit(f"단축키 {key.upper()}를 다른 프로그램이 쓰고 있고, 영역이 화면을 다 덮어 정지 버튼을 띄울 자리도 없습니다. --key로 다른 단축키를 주거나 영역을 줄이세요.")
+        print(f"정지 버튼을 띄울 자리가 없습니다. {key.upper()}로 멈추세요." if hk.ok else f"정지 버튼을 띄울 자리가 없고 단축키 {key.upper()}도 쓸 수 없습니다. {seconds:g}초 뒤에 멈춥니다.", flush=True)
     else:
-        bar.geometry(f"+{max(vx, min(x + w - bw, vx + vw - bw))}+{by}")
-    if not hk.ok:
-        print(f"단축키 {key.upper()}를 다른 프로그램이 쓰고 있습니다. 정지 버튼으로 멈추세요.", flush=True)
+        bar.geometry(f"{bw}x{bh}+{spot[0]}+{spot[1]}")
+        if not hk.ok:
+            print(f"단축키 {key.upper()}를 다른 프로그램이 쓰고 있습니다. 정지 버튼으로 멈추세요.", flush=True)
 
     th = threading.Thread(target=rec.run, daemon=True)
     root.after(250, th.start)  # 테두리가 그려진 뒤에 시작
@@ -334,10 +402,15 @@ def main():
 
     import tkinter as tk
 
+    if a.fps <= 0:
+        raise SystemExit("--fps는 0보다 커야 합니다.")
     if a.region:
-        region = tuple(int(v) for v in a.region.split(","))
+        try:
+            region = tuple(int(v) for v in a.region.split(","))
+        except ValueError:
+            region = ()
         if len(region) != 4:
-            raise SystemExit("--region은 X,Y,W,H 네 숫자입니다.")
+            raise SystemExit("--region은 X,Y,W,H 네 숫자입니다(예: 100,100,920,600).")
     elif a.last:
         try:
             region = tuple(json.loads(STATE.read_text(encoding="utf-8"))["region"])
@@ -349,6 +422,11 @@ def main():
             print("취소했습니다.")
             return
         time.sleep(0.2)  # 덮개가 화면에서 사라질 때까지
+    asked, region = region, clip_region(region, monitors())
+    if not region:
+        raise SystemExit(f"영역 {asked[2]}x{asked[3]} (왼쪽 위 {asked[0]},{asked[1]})이 화면 밖입니다." + (" 모니터 구성이 바뀌었으면 --last 없이 다시 고르세요." if a.last else ""))
+    if region != asked:
+        print("화면 밖으로 나간 부분은 잘라 냈습니다.", flush=True)
     STATE.write_text(json.dumps({"region": region}), encoding="utf-8")
 
     out = Path(a.out) if a.out else Path.home() / "Pictures" / "screen2webp"
@@ -383,7 +461,12 @@ if __name__ == "__main__":
     try:
         main()
     except SystemExit as e:
-        # 창 없이 띄웠으면(바로가기 · screen2webp.cmd) 터미널이 없어 오류가 안 보인다 — 창으로 알린다
-        if isinstance(e.code, str) and (sys.stderr is None or not sys.stderr.isatty()):
+        # 창 없이 띄웠으면(바로가기 · screen2webp.cmd) 터미널이 없어 오류가 안 보인다 — 창으로 알린다.
+        # 그때는 sys.stderr가 None이다(pythonw). 출력을 파이프로 받는 스크립트에서 불렀을 때는 창을 띄우지 않는다(창이 닫힐 때까지 멈춘다).
+        if isinstance(e.code, str) and sys.stderr is None:
             user32.MessageBoxW(None, e.code, "screen2webp", 0x10)
+        raise
+    except Exception as e:
+        if sys.stderr is None:
+            user32.MessageBoxW(None, f"예기치 못한 오류: {type(e).__name__}: {e}", "screen2webp", 0x10)
         raise
