@@ -99,7 +99,7 @@ struct Args {
     grab_png: Option<PathBuf>,
 }
 
-fn say(s: &str) {
+pub(crate) fn say(s: &str) {
     let mut o = std::io::stdout();
     let _ = writeln!(o, "{s}");
     let _ = o.flush();

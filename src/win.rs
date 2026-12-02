@@ -138,7 +138,7 @@ pub fn hinstance() -> HINSTANCE {
 }
 
 /// 창 클래스를 한 번 등록한다(이미 있으면 그대로)
-pub fn register_class(name: &str, proc: WNDPROC, cursor: PCWSTR) {
+pub fn register_class(name: &str, proc: WNDPROC, cursor: PCWSTR, background: HBRUSH) {
     unsafe {
         let n = wide(name);
         let wc = WNDCLASSW {
@@ -149,7 +149,7 @@ pub fn register_class(name: &str, proc: WNDPROC, cursor: PCWSTR) {
             hInstance: hinstance(),
             hIcon: null_mut(),
             hCursor: LoadCursorW(null_mut(), cursor),
-            hbrBackground: null_mut(),
+            hbrBackground: background,
             lpszMenuName: null(),
             lpszClassName: n.as_ptr(),
         };
