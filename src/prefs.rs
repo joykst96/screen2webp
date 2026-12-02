@@ -1,12 +1,14 @@
 //! 환경설정 창: 저장할 폴더(이미지 · 동영상) · 끝난 뒤 폴더 열기(이미지 · 동영상) · 백그라운드 상주 · 상주 중의 단축키 ·
 //! 이 창의 테마 · 언어. 직접 그린다(공용 컨트롤을 쓰지 않는다): 창 바탕 위에 둥근 카드 하나, 카드 안에 줄마다
 //! 왼쪽에 제목과 작은 설명 · 오른쪽에 조작 부품(토글 스위치 · 칸 나눔 단추 · 둥근 칸), 카드 아래에 저장 · 취소.
+//! 카드에는 옅은 그림자가 지고, 토글은 누르면 손잡이가 미끄러진다.
 //! 둥근 모양은 GDI+로(win::Smooth), 글자는 GDI로 그린다. 색은 밝은 것 · 어두운 것 두 벌이다(LIGHT · DARK) —
 //! 테마가 자동이면 Windows의 앱 모드를 따른다. 테마는 이 창에만 쓴다(고르는 화면 · 띠는 늘 어둡다).
 //! 폴더는 탐색기 모양의 창에서 고르고, 단축키는 칸을 누른 뒤 쓸 키를 눌러서 정한다 — 글자를 치는 칸이 없어서
 //! 한글 입력 상태와 상관없다.
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
+use std::time::Instant;
 
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
@@ -26,9 +28,30 @@ const VK_PROCESSKEY: u32 = 0xE5;
 /// 제목 표시줄을 어둡게(DWMWA_USE_IMMERSIVE_DARK_MODE)
 const DARK_TITLE: u32 = 20;
 
+/// 토글의 손잡이가 미끄러지는 시간(밀리초)
+const SLIDE_MS: f64 = 150.0;
+/// 미끄러지는 동안 다시 그리게 하는 타이머
+const TIMER_SLIDE: usize = 1;
+
 /// 0xRRGGBB
 const fn hex(v: u32) -> COLORREF {
     rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
+}
+
+/// 두 색의 사이(k = 0이면 a, 1이면 b)
+fn mix(a: COLORREF, b: COLORREF, k: f64) -> COLORREF {
+    let part = |shift: u32| {
+        let (x, y) = ((a >> shift & 0xff) as f64, (b >> shift & 0xff) as f64);
+        ((x + (y - x) * k).round() as u32) << shift
+    };
+    part(0) | part(8) | part(16)
+}
+
+/// 토글 손잡이의 자리(0 = 꺼짐 · 1 = 켜짐): 누른 때의 자리(from)에서 갈 곳(to)으로, 누른 뒤 ms가 지났을 때.
+/// 처음에 빠르고 끝에서 느려진다. SLIDE_MS가 지나면 to
+fn slid(from: f64, to: f64, ms: f64) -> f64 {
+    let t = (ms / SLIDE_MS).clamp(0.0, 1.0);
+    from + (to - from) * (1.0 - (1.0 - t).powi(3))
 }
 
 /// 창의 색 한 벌
@@ -36,6 +59,8 @@ struct Palette {
     /// 창 바탕
     window: COLORREF,
     card: COLORREF,
+    /// 카드의 그림자가 카드 가장자리에서 얼마나 진한가(검은색의 0~255)
+    shadow: u8,
     /// 카드 · 칸의 테두리
     border: COLORREF,
     /// 줄 사이의 금
@@ -71,6 +96,7 @@ struct Palette {
 const LIGHT: Palette = Palette {
     window: hex(0xeceef2),
     card: hex(0xffffff),
+    shadow: 28,
     border: hex(0xdfe2e8),
     rule: hex(0xeef0f3),
     text: hex(0x1f2329),
@@ -94,10 +120,11 @@ const LIGHT: Palette = Palette {
 };
 
 /// 아이콘 · 띠의 색(#1f2329 · #f4f5f7)에서 밝은 것과 같은 관계로 잡았다: 창 바탕이 카드보다 한 단계 가라앉고,
-/// 저장 단추는 뒤집혀 밝은 바탕에 어두운 글자다
+/// 저장 단추는 뒤집혀 밝은 바탕에 어두운 글자다. 그림자는 어두운 바탕에서도 보이게 더 진하다
 const DARK: Palette = Palette {
     window: hex(0x16191e),
     card: hex(0x1f2329),
+    shadow: 90,
     border: hex(0x3a414c),
     rule: hex(0x2b3038),
     text: hex(0xf4f5f7),
@@ -177,7 +204,18 @@ fn caption(hit: Hit) -> &'static str {
 
 const THEMES: [Hit; 3] = [Hit::Theme(Theme::Auto), Hit::Theme(Theme::Light), Hit::Theme(Theme::Dark)];
 const LANGS: [Hit; 3] = [Hit::Lang(None), Hit::Lang(Some(Lang::Ko)), Hit::Lang(Some(Lang::En))];
+/// 토글들(State.knobs의 차례)
+const TOGGLES: [Hit; 3] = [Hit::Open(true), Hit::Open(false), Hit::Tray];
 const NOWHERE: Rect = Rect::new(0, 0, 0, 0);
+
+/// 토글의 손잡이 하나
+#[derive(Clone, Copy)]
+struct Knob {
+    /// 지금 자리(0 = 꺼짐 · 1 = 켜짐)
+    at: f64,
+    /// 미끄러지는 중이면 (떠난 자리, 떠난 때)
+    moving: Option<(f64, Instant)>,
+}
 
 struct State {
     set: Settings,
@@ -198,6 +236,12 @@ struct State {
     segs: [Rect; 2],
     msg_r: Rect,
     hover: Option<Hit>,
+    /// 미리 그려 둔 바탕(창 바탕 · 카드의 그림자 · 카드)과 그것을 그린 때의 (어두운가, 창 안쪽의 크기, 카드의 자리).
+    /// 넓은 것을 GDI+로 채우는 데 12ms쯤 걸린다 — 토글이 미끄러지는 동안 한 장마다 다시 채우면 끊기므로,
+    /// 테마나 크기가 바뀔 때만 다시 그리고 평소에는 옮기기만 한다
+    back: Option<(HBITMAP, (bool, (i32, i32), Rect))>,
+    /// 토글의 손잡이들(TOGGLES의 차례)
+    knobs: [Knob; 3],
     /// 단축키를 받는 중인 칸(true = 이미지)
     capture: Option<bool>,
     /// 지금 눌려 있는 조합 키(이 창이 받은 글쇠로 센다)
@@ -268,12 +312,14 @@ impl State {
     fn new(set: Settings, scale: f64) -> State {
         let dark = is_dark(set.theme, win::apps_light());
         let [title, desc, font, bold, path] = fonts(scale);
-        State { set, scale, dark, card: NOWHERE, rules: Vec::new(), labels: Vec::new(), descs: Vec::new(), hits: Vec::new(), dirs: [NOWHERE; 2], segs: [NOWHERE; 2], msg_r: NOWHERE, hover: None, capture: None, mods: 0, msg: String::new(), saved: false, title, desc, font, bold, path }
+        let knobs = [set.open(true), set.open(false), set.tray].map(|on| Knob { at: on as u8 as f64, moving: None });
+        State { set, scale, dark, card: NOWHERE, rules: Vec::new(), labels: Vec::new(), descs: Vec::new(), hits: Vec::new(), dirs: [NOWHERE; 2], segs: [NOWHERE; 2], msg_r: NOWHERE, hover: None, back: None, knobs, capture: None, mods: 0, msg: String::new(), saved: false, title, desc, font, bold, path }
     }
 
     /// 배율을 바꾼다(글꼴을 다시 만든다). 자리는 layout을 다시 불러 잡는다
     unsafe fn rescale(&mut self, scale: f64) {
         self.free();
+        self.back = None;
         self.scale = scale;
         [self.title, self.desc, self.font, self.bold, self.path] = fonts(scale);
     }
@@ -281,6 +327,9 @@ impl State {
     unsafe fn free(&self) {
         for f in [self.title, self.desc, self.font, self.bold, self.path] {
             DeleteObject(f);
+        }
+        if let Some((bmp, _)) = self.back {
+            DeleteObject(bmp);
         }
     }
 
@@ -321,6 +370,26 @@ impl State {
             Hit::Lang(l) => self.set.lang == l,
             _ => false,
         }
+    }
+
+    /// 토글(hit)의 손잡이가 새 자리로 미끄러지기 시작한다(값을 바꾼 직후에 부른다). 미끄러지는 중에 다시 누르면
+    /// 지금 자리에서 돌아간다.
+    /// Windows의 "애니메이션 효과"(SPI_GETCLIENTAREAANIMATION)가 꺼져 있으면 미끄러지지 않게 해 보았다가 뺐다 —
+    /// 그 설정이 꺼진 PC가 흔하고(이 프로그램을 만든 PC도 그랬다) 그러면 넣은 움직임이 아예 보이지 않는다
+    fn slide(&mut self, hit: Hit, now: Instant) {
+        let Some(i) = TOGGLES.iter().position(|&t| t == hit) else { return };
+        self.knobs[i].moving = Some((self.knobs[i].at, now));
+    }
+
+    /// 미끄러지는 손잡이들을 now의 자리로 옮긴다. 아직 미끄러지는 것이 있으면 true
+    fn step(&mut self, now: Instant) -> bool {
+        for (i, hit) in TOGGLES.into_iter().enumerate() {
+            let Some((from, since)) = self.knobs[i].moving else { continue };
+            let (to, ms) = (self.is_on(hit) as u8 as f64, now.saturating_duration_since(since).as_secs_f64() * 1000.0);
+            // 다 왔으면 정확히 그 자리에 둔다(색 · 자리가 멈춘 토글과 한 픽셀도 다르지 않게)
+            self.knobs[i] = if ms >= SLIDE_MS { Knob { at: to, moving: None } } else { Knob { at: slid(from, to, ms), moving: Some((from, since)) } };
+        }
+        self.knobs.iter().any(|k| k.moving.is_some())
     }
 
     /// 토글 스위치의 자리: 누르는 자리(r)의 오른쪽 끝
@@ -428,15 +497,51 @@ impl State {
         (card.w + 2 * m, fy + fh + m)
     }
 
-    unsafe fn paint(&self, hdc: HDC, size: (i32, i32)) {
+    /// 바탕: 창 바탕 · 카드의 그림자 · 카드
+    unsafe fn backdrop(&self, hdc: HDC, size: (i32, i32)) {
+        let c = self.colors();
+        let p = |v: i32| self.px(v);
+        win::fill(hdc, &Rect::new(0, 0, size.0, size.1), c.window);
+        let g = Smooth::new(hdc);
+        // 카드의 그림자: 아래로 4 내린 자리에서 둘레로 12까지 번진다(창 가장자리 20 · 카드와 저장 단추 사이 16 안에 든다)
+        g.shadow(&self.card, p(16), p(12), p(4), c.shadow);
+        g.framed(&self.card, p(16), p(1).max(1), c.border, c.card);
+    }
+
+    unsafe fn paint(&mut self, hdc: HDC, size: (i32, i32)) {
+        // 바탕은 미리 그려 둔 것을 옮긴다. 없거나 테마 · 크기가 달라졌으면 다시 그려 둔다
+        let key = (self.dark, size, self.card);
+        if self.back.map(|(_, k)| k) != Some(key) {
+            if let Some((old, _)) = self.back.take() {
+                DeleteObject(old);
+            }
+            let bmp = CreateCompatibleBitmap(hdc, size.0, size.1);
+            if !bmp.is_null() {
+                let mem = CreateCompatibleDC(hdc);
+                let old = SelectObject(mem, bmp);
+                self.backdrop(mem, size);
+                SelectObject(mem, old);
+                DeleteDC(mem);
+                self.back = Some((bmp, key));
+            }
+        }
+        match self.back {
+            Some((bmp, _)) => {
+                let mem = CreateCompatibleDC(hdc);
+                let old = SelectObject(mem, bmp);
+                BitBlt(hdc, 0, 0, size.0, size.1, mem, 0, 0, SRCCOPY);
+                SelectObject(mem, old);
+                DeleteDC(mem);
+            }
+            // 그려 둘 비트맵을 만들지 못했으면 바로 그린다(안전망)
+            None => self.backdrop(hdc, size),
+        }
         let c = self.colors();
         let p = |v: i32| self.px(v);
         let one = p(1).max(1);
-        win::fill(hdc, &Rect::new(0, 0, size.0, size.1), c.window);
         // ① 모양(GDI+). 글자(GDI)는 이 붓을 놓은 뒤에 그린다 — 같은 DC에 두 가지를 섞어 그리지 않는다
         {
             let g = Smooth::new(hdc);
-            g.framed(&self.card, p(16), one, c.border, c.card);
             for r in &self.dirs {
                 g.framed(r, p(8), one, c.border, c.field);
             }
@@ -447,12 +552,13 @@ impl State {
                 let hot = self.hover == Some(hit);
                 match hit {
                     Hit::Open(_) | Hit::Tray => {
-                        // 토글 스위치: 알약 모양 바탕에 동그란 손잡이(켜면 오른쪽)
-                        let (t, on) = (self.toggle(&r), self.is_on(hit));
-                        g.round(&t, t.h, if on { c.toggle_on } else { c.toggle_off });
+                        // 토글 스위치: 알약 모양 바탕에 동그란 손잡이(켜면 오른쪽). 미끄러지는 중이면 그 사이의 자리 · 색
+                        let t = self.toggle(&r);
+                        let k = TOGGLES.iter().position(|&h| h == hit).map_or(0.0, |i| self.knobs[i].at);
+                        g.round(&t, t.h, mix(c.toggle_off, c.toggle_on, k));
                         let d = t.h - 2 * p(3);
-                        let x = if on { t.right() - p(3) - d } else { t.x + p(3) };
-                        g.disc(&Rect::new(x, t.y + p(3), d, d), c.knob);
+                        let (off, on) = (t.x + p(3), t.right() - p(3) - d);
+                        g.disc(&Rect::new(off + ((on - off) as f64 * k).round() as i32, t.y + p(3), d, d), c.knob);
                     }
                     Hit::Key(image) if self.capture == Some(image) => g.framed(&r, p(8), p(2).max(2), c.accent, c.field),
                     Hit::Key(_) => g.framed(&r, p(8), one, c.border, if hot { c.field_hot } else { c.field }),
@@ -575,6 +681,11 @@ unsafe fn click(hwnd: HWND, hit: Hit) {
             return;
         }
     }
+    if TOGGLES.contains(&hit) {
+        // 손잡이가 새 자리로 미끄러진다 — 타이머가 다 올 때까지 다시 그리게 한다
+        st.slide(hit, Instant::now());
+        SetTimer(hwnd, TIMER_SLIDE, 10, None);
+    }
     InvalidateRect(hwnd, null(), 0);
 }
 
@@ -679,6 +790,12 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             if st.capture.take().is_some() {
                 InvalidateRect(hwnd, null(), 0);
             }
+        }
+        WM_TIMER if w == TIMER_SLIDE => {
+            if !st.step(Instant::now()) {
+                KillTimer(hwnd, TIMER_SLIDE);
+            }
+            InvalidateRect(hwnd, null(), 0);
         }
         // Windows의 앱 모드가 바뀌었을 수 있다 — 테마가 자동이면 따라간다
         WM_SETTINGCHANGE => apply_theme(hwnd, st),
@@ -935,7 +1052,7 @@ mod tests {
     }
 
     /// 창 안쪽을 메모리에 그려 픽셀(RGB)을 돌려준다. 화면에는 아무것도 띄우지 않는다
-    unsafe fn render(st: &State, size: (i32, i32)) -> Vec<u8> {
+    unsafe fn render(st: &mut State, size: (i32, i32)) -> Vec<u8> {
         let mut bi: BITMAPINFO = zeroed();
         bi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
         bi.bmiHeader.biWidth = size.0;
@@ -974,18 +1091,30 @@ mod tests {
                     let size = st.layout(hdc);
                     ReleaseDC(null_mut(), hdc);
                     assert_eq!(st.dark, theme == Theme::Dark);
-                    let px = render(&st, size);
+                    let px = render(&mut st, size);
                     let at = |x: i32, y: i32| {
                         let i = ((y * size.0 + x) * 3) as usize;
                         rgb(px[i], px[i + 1], px[i + 2])
                     };
                     let rect = |hit: Hit| st.hits.iter().find(|(_, h)| *h == hit).unwrap().0;
                     let c = st.card;
-                    // 창 바탕, 카드의 깎인 모서리(네 곳 모두 창 바탕이 보인다), 테두리, 카드 안
+                    // 창 바탕, 카드의 깎인 모서리(네 곳 모두 카드가 아니라 창 바탕이 보인다 — 그림자가 져서 창 바탕보다
+                    // 밝지는 않다), 테두리, 카드 안
                     assert_eq!(at(2, 2), p.window, "{tname} {l:?}");
+                    let sum = |v: COLORREF| (v & 0xff) + (v >> 8 & 0xff) + (v >> 16 & 0xff);
+                    let no_brighter = |v: COLORREF| [0, 8, 16].iter().all(|&s| (v >> s & 0xff) <= (p.window >> s & 0xff));
                     for (x, y) in [(c.x, c.y), (c.right() - 1, c.y), (c.x, c.bottom() - 1), (c.right() - 1, c.bottom() - 1)] {
-                        assert_eq!(at(x, y), p.window, "{tname} {l:?} 모서리 {x},{y}");
+                        assert!(at(x, y) != p.card && at(x, y) != p.border && no_brighter(at(x, y)), "{tname} {l:?} 모서리 {x},{y} {:06x}", at(x, y));
                     }
+                    // 카드의 그림자: 카드 바로 아래가 가장 진하고, 멀어질수록 옅어져 저장 단추의 줄에 닿기 전에 사라진다.
+                    // 아래로 내린 그림자라 카드 위쪽은 아래쪽보다 옅다. 옆으로도 번진다
+                    let mx = c.x + c.w / 2;
+                    let fall: Vec<u32> = (0..=16).map(|d| sum(at(mx, c.bottom() + d))).collect();
+                    assert!(fall.windows(2).all(|w| w[0] <= w[1]) && fall[0] + 12 < fall[16], "{tname} {l:?} {fall:?}");
+                    assert_eq!(at(mx, c.bottom() + 16), p.window, "{tname} {l:?}");
+                    assert!(no_brighter(at(mx, c.bottom())), "{tname} {l:?}");
+                    assert!(sum(at(mx, c.bottom())) < sum(at(mx, c.y - 1)) && sum(at(mx, c.y - 1)) < sum(p.window), "{tname} {l:?}");
+                    assert!(sum(at(c.x - 1, c.y + c.h / 2)) < sum(at(c.x - 8, c.y + c.h / 2)) && sum(at(c.right(), c.y + c.h / 2)) < sum(p.window), "{tname} {l:?}");
                     assert_eq!((at(c.x + c.w / 2, c.y), at(c.x, c.y + c.h / 2)), (p.border, p.border), "{tname} {l:?}");
                     assert_eq!(at(c.x + 8, c.y + 30), p.card, "{tname} {l:?}");
                     // 줄 사이의 금
@@ -1013,11 +1142,85 @@ mod tests {
                         let name = format!("prefs-{tname}-{}.png", settings::lang_name(Some(l)));
                         image::save_buffer(std::path::Path::new(&dir).join(name), &px, size.0 as u32, size.1 as u32, image::ExtendedColorType::Rgb8).unwrap();
                     }
+                    // 미끄러지는 중인 토글: 손잡이가 가운데, 바탕은 끈 색과 켠 색의 사이. 다른 토글은 그대로다
+                    st.knobs[0].at = 0.5;
+                    let px = render(&mut st, size);
+                    let at = |x: i32, y: i32| {
+                        let i = ((y * size.0 + x) * 3) as usize;
+                        rgb(px[i], px[i + 1], px[i + 2])
+                    };
+                    let between = mix(p.toggle_off, p.toggle_on, 0.5);
+                    assert!(between != p.toggle_off && between != p.toggle_on);
+                    assert_eq!((at(on.x + 6, on.y + 15), at(on.x + 26, on.y + 15), at(on.right() - 6, on.y + 15)), (between, p.knob, between), "{tname} {l:?}");
+                    assert_eq!((at(off.x + 15, off.y + 15), at(off.right() - 10, off.y + 15)), (p.knob, p.toggle_off), "{tname} {l:?}");
+                    // 테마를 바꾸면 미리 그려 둔 바탕도 다시 그린다(창 바탕 · 카드가 다른 벌의 색이 된다)
+                    st.dark = !st.dark;
+                    let other = st.colors();
+                    let px = render(&mut st, size);
+                    let at = |x: i32, y: i32| {
+                        let i = ((y * size.0 + x) * 3) as usize;
+                        rgb(px[i], px[i + 1], px[i + 2])
+                    };
+                    assert!(other.window != p.window);
+                    assert_eq!((at(2, 2), at(c.x + 8, c.y + 30), at(c.x + c.w / 2, c.y)), (other.window, other.card, other.border), "{tname} {l:?}");
                     st.free();
                 });
             }
         }
         win::smooth_stop(smooth);
+    }
+
+    /// 토글을 누르면 손잡이가 SLIDE_MS 동안 미끄러진다: 처음에 빠르고 끝에서 느려지며, 끝나면 정확히 그 자리다
+    #[test]
+    fn toggles_slide() {
+        use std::time::Duration;
+        assert_eq!((slid(0.0, 1.0, 0.0), slid(0.0, 1.0, SLIDE_MS), slid(0.0, 1.0, 9999.0), slid(1.0, 0.0, SLIDE_MS), slid(1.0, 0.0, -5.0)), (0.0, 1.0, 1.0, 0.0, 1.0));
+        // 시간의 반이면 길의 반을 넘는다(처음에 빠르다). 한 방향으로만 간다. 돌아갈 때는 거울처럼
+        let half = slid(0.0, 1.0, SLIDE_MS / 2.0);
+        assert!(half > 0.8 && half < 0.95, "{half}");
+        let steps: Vec<f64> = (0..=15).map(|i| slid(0.0, 1.0, i as f64 * 10.0)).collect();
+        assert!(steps.windows(2).all(|w| w[0] < w[1]), "{steps:?}");
+        assert!((slid(1.0, 0.0, 50.0) - (1.0 - slid(0.0, 1.0, 50.0))).abs() < 1e-12);
+        // 색의 사이: 끝에서는 그 색 그대로다
+        let (a, b) = (hex(0xcfd4dc), hex(0x4f7cff));
+        assert_eq!((mix(a, b, 0.0), mix(a, b, 1.0), mix(a, b, 0.5)), (a, b, hex(0x8fa8ee)));
+
+        let (mut st, _) = laid_out();
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let value = |on: bool| on as u8 as f64;
+        // 처음에는 손잡이들이 설정의 값대로 서 있다
+        assert_eq!(st.knobs.map(|k| k.at), TOGGLES.map(|h| value(st.is_on(h))));
+        assert!(!st.step(t0));
+        let was = st.set.tray;
+        let (from, to) = (value(was), value(!was));
+        let gone = |st: &State| (st.knobs[2].at - from).abs();
+        // 누른다: 미끄러지는 중에는 사이의 자리다. 다른 토글은 그대로
+        st.set.tray = !was;
+        st.slide(Hit::Tray, t0);
+        assert_eq!(st.knobs[2].at, from);
+        assert!(st.step(ms(50)));
+        let mid = gone(&st);
+        assert!(mid > 0.5 && mid < 1.0, "{mid}");
+        assert_eq!([st.knobs[0].at, st.knobs[1].at], [value(st.set.open(true)), value(st.set.open(false))]);
+        // 미끄러지는 중에 다시 누르면 그 자리에서 돌아간다(튀지 않는다)
+        st.set.tray = was;
+        st.slide(Hit::Tray, ms(50));
+        assert_eq!(gone(&st), mid);
+        assert!(st.step(ms(70)));
+        assert!(gone(&st) < mid && gone(&st) > 0.0);
+        // 다 오면 정확히 그 자리에서 멈춘다
+        assert!(!st.step(ms(50 + SLIDE_MS as u64)));
+        assert_eq!((st.knobs[2].at, st.knobs[2].moving.is_none()), (from, true));
+        // 끝까지 가는 것도 본다: 시간이 넉넉히 지난 뒤에 한 번만 불러도 그 자리다
+        st.set.tray = !was;
+        st.slide(Hit::Tray, ms(300));
+        assert!(!st.step(ms(900)));
+        assert_eq!(st.knobs[2].at, to);
+        // 토글이 아닌 것은 아무 일도 없다
+        st.slide(Hit::Save, ms(900));
+        assert!(!st.step(ms(901)));
+        unsafe { st.free() };
     }
 
     #[test]

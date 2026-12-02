@@ -283,38 +283,63 @@ impl Smooth {
 
     /// 모서리가 둥근 네모를 채운다. radius가 네모의 반보다 크면 알약 · 동그라미가 된다
     pub fn round(&self, r: &Rect, radius: i32, color: COLORREF) {
-        use windows_sys::Win32::Graphics::GdiPlus::*;
         if r.w <= 0 || r.h <= 0 {
             return;
         }
+        // COLORREF는 0x00BBGGRR, GDI+는 0xAARRGGBB
+        let argb = 0xff00_0000 | (color & 0xff) << 16 | (color & 0xff00) | (color >> 16) & 0xff;
+        if !self.path_fill(r, radius, None, argb) {
+            fill(self.hdc, r, color);
+        }
+    }
+
+    /// 둥근 네모를 GDI+의 색(0xAARRGGBB — 반투명도 된다)으로 채운다. hole(네모, 모서리)을 주면 그 자리는 비운다.
+    /// GDI+를 쓸 수 없으면 아무것도 그리지 않고 false
+    fn path_fill(&self, r: &Rect, radius: i32, hole: Option<(Rect, i32)>, argb: u32) -> bool {
+        use windows_sys::Win32::Graphics::GdiPlus::*;
         if self.g.is_null() {
-            return fill(self.hdc, r, color);
+            return false;
         }
         unsafe {
             let (mut path, mut brush) = (null_mut(), null_mut());
+            // 겹친 자리는 비운다(FillModeAlternate) — 바깥 네모 안의 hole이 구멍이 된다
             if GdipCreatePath(FillModeAlternate, &mut path) != 0 || path.is_null() {
-                return fill(self.hdc, r, color);
+                return false;
             }
-            let (x, y, w, h) = (r.x as f32, r.y as f32, r.w as f32, r.h as f32);
-            // 모서리 동그라미의 지름
-            let d = (2 * radius).min(r.w).min(r.h) as f32;
-            if d < 1.0 {
-                GdipAddPathRectangle(path, x, y, w, h);
-            } else {
-                // 네 모서리의 호를 차례로 넣으면 사이는 곧은 선으로 이어진다
-                GdipAddPathArc(path, x, y, d, d, 180.0, 90.0);
-                GdipAddPathArc(path, x + w - d, y, d, d, 270.0, 90.0);
-                GdipAddPathArc(path, x + w - d, y + h - d, d, d, 0.0, 90.0);
-                GdipAddPathArc(path, x, y + h - d, d, d, 90.0, 90.0);
-                GdipClosePathFigure(path);
+            for (r, radius) in [Some((*r, radius)), hole].into_iter().flatten() {
+                let (x, y, w, h) = (r.x as f32, r.y as f32, r.w as f32, r.h as f32);
+                // 모서리 동그라미의 지름
+                let d = (2 * radius).min(r.w).min(r.h) as f32;
+                if d < 1.0 {
+                    GdipAddPathRectangle(path, x, y, w, h);
+                } else {
+                    // 네 모서리의 호를 차례로 넣으면 사이는 곧은 선으로 이어진다
+                    GdipStartPathFigure(path);
+                    GdipAddPathArc(path, x, y, d, d, 180.0, 90.0);
+                    GdipAddPathArc(path, x + w - d, y, d, d, 270.0, 90.0);
+                    GdipAddPathArc(path, x + w - d, y + h - d, d, d, 0.0, 90.0);
+                    GdipAddPathArc(path, x, y + h - d, d, d, 90.0, 90.0);
+                    GdipClosePathFigure(path);
+                }
             }
-            // COLORREF는 0x00BBGGRR, GDI+는 0xAARRGGBB
-            let argb = 0xff00_0000 | (color & 0xff) << 16 | (color & 0xff00) | (color >> 16) & 0xff;
             if GdipCreateSolidFill(argb, &mut brush) == 0 && !brush.is_null() {
                 GdipFillPath(self.g, brush as *mut GpBrush, path);
                 GdipDeleteBrush(brush as *mut GpBrush);
             }
             GdipDeletePath(path);
+        }
+        true
+    }
+
+    /// 둥근 네모(r)의 둘레에 번지는 그림자. r을 아래로 drop만큼 내린 자리에서 바깥으로 spread까지, 한 픽셀씩 넓혀 가며
+    /// 검은색을 옅게 겹쳐 칠한다 — 안쪽일수록 여러 겹이 쌓여 진하고(r의 가장자리에서 strength/255), 바깥으로 갈수록
+    /// 천천히 사라진다(거리의 제곱으로). **이 위에 r을 그려 덮는다** — 그래서 r에 가려질 안쪽(r에서 2픽셀 들어간 곳)은
+    /// 비우고 고리 모양으로만 칠한다(넓은 카드를 겹마다 통째로 채우면 한 번 그리는 데 24ms가 걸렸다 — 고리로는 6ms).
+    /// GDI+를 쓸 수 없으면 그리지 않는다(그림자 없는 카드)
+    pub fn shadow(&self, r: &Rect, radius: i32, spread: i32, drop: i32, strength: u8) {
+        let hole = (r.w > 4 && r.h > 4).then(|| (r.grow(-2), (radius - 2).max(0)));
+        for (i, alpha) in shadow_layers(spread, strength) {
+            self.path_fill(&Rect::new(r.x - i, r.y - i + drop, r.w + 2 * i, r.h + 2 * i), radius + i, hole, (alpha as u32) << 24);
         }
     }
 
@@ -336,6 +361,14 @@ impl Drop for Smooth {
             unsafe { windows_sys::Win32::Graphics::GdiPlus::GdipDeleteGraphics(self.g) };
         }
     }
+}
+
+/// 그림자의 겹들: (가장자리에서 바깥으로 넓힌 픽셀 수, 그 겹의 검은색 진하기 0~255). 넓힌 만큼 i인 겹까지 쌓인 진하기가
+/// strength × ((spread − i + 1) / spread)²이 되게 나눈다 — 한 겹의 진하기는 정수라, 쌓인 값을 반올림한 것의 차이로 잡아
+/// 옅은 바깥 겹들이 0으로 사라지지 않게 한다. 진하기가 0인 겹은 뺀다
+fn shadow_layers(spread: i32, strength: u8) -> Vec<(i32, u8)> {
+    let piled = |i: i32| (strength as f64 * ((spread - i + 1) as f64 / spread as f64).powi(2)).round() as i32;
+    (1..=spread).rev().map(|i| (i, (piled(i) - if i < spread { piled(i + 1) } else { 0 }) as u8)).filter(|&(_, a)| a > 0).collect()
 }
 
 /// Windows의 앱 모드가 밝은 쪽인가(설정 → 개인 설정 → 색 → 앱 모드). 못 읽으면 None
@@ -526,8 +559,8 @@ mod tests {
         assert_eq!(dib(&[0u8; 4 * 3], 4, 1).len(), 40 + 12);
     }
 
-    /// 흰 바탕(40x40)에 검은 둥근 네모(4,4 32x32 · 모서리 10)를 그려 픽셀을 돌려준다(화면에는 아무것도 그리지 않는다)
-    fn rounded(smooth: bool) -> Vec<u32> {
+    /// 흰 바탕(40x40)에 붓(smooth면 GDI+, 아니면 안전망)으로 그린 픽셀을 돌려준다(화면에는 아무것도 그리지 않는다)
+    fn drawn(smooth: bool, draw: impl Fn(&Smooth)) -> Vec<u32> {
         unsafe {
             let token = smooth_start();
             assert!(token != 0, "GDI+를 준비하지 못했다");
@@ -538,7 +571,7 @@ mod tests {
             fill(mem, &Rect::new(0, 0, 40, 40), rgb(255, 255, 255));
             let brush = if smooth { Smooth::new(mem) } else { Smooth::plain(mem) };
             assert_eq!(brush.g.is_null(), !smooth);
-            brush.round(&Rect::new(4, 4, 32, 32), 10, rgb(0, 0, 0));
+            draw(&brush);
             drop(brush);
             let px = (0..1600).map(|i| GetPixel(mem, i % 40, i / 40)).collect();
             SelectObject(mem, old);
@@ -547,6 +580,11 @@ mod tests {
             smooth_stop(token);
             px
         }
+    }
+
+    /// 검은 둥근 네모(4,4 32x32 · 모서리 10)
+    fn rounded(smooth: bool) -> Vec<u32> {
+        drawn(smooth, |brush| brush.round(&Rect::new(4, 4, 32, 32), 10, rgb(0, 0, 0)))
     }
 
     #[test]
@@ -572,6 +610,41 @@ mod tests {
         let px = rounded(false);
         assert_eq!((at(&px, 4, 4), at(&px, 35, 35), at(&px, 3, 3), at(&px, 36, 36)), (0, 0, WHITE, WHITE));
         assert!(px.iter().all(|&p| p == 0 || p == WHITE));
+    }
+
+    #[test]
+    fn shadow_layers_pile_up() {
+        // 겹들을 다 쌓으면 strength, 바깥 겹부터 차례로(넓힌 만큼이 큰 것부터), 0인 겹은 없다
+        for (spread, strength) in [(12, 28u8), (12, 90), (18, 28), (24, 90), (6, 3), (1, 40)] {
+            let layers = shadow_layers(spread, strength);
+            assert_eq!(layers.iter().map(|&(_, a)| a as i32).sum::<i32>(), strength as i32, "{spread} {strength}");
+            assert!(layers.windows(2).all(|w| w[0].0 > w[1].0) && layers.iter().all(|&(i, a)| (1..=spread).contains(&i) && a > 0), "{layers:?}");
+            // 바깥으로 갈수록 천천히 사라진다: 가운데까지 쌓인 것이 전체의 반보다 적다
+            let outer: i32 = layers.iter().filter(|&&(i, _)| i > spread / 2 + 1).map(|&(_, a)| a as i32).sum();
+            assert!(spread < 4 || outer * 2 < strength as i32, "{spread} {strength} {layers:?}");
+        }
+        assert!(shadow_layers(12, 0).is_empty());
+    }
+
+    #[test]
+    fn smooth_shadow() {
+        const WHITE: u32 = 0x00ff_ffff;
+        let at = |px: &[u32], x: usize, y: usize| px[y * 40 + x] & 0xff;
+        // 네모(14,12 12x12)의 그림자: 바깥으로 8, 아래로 2. 네모 자체는 그리지 않는다
+        let px = drawn(true, |brush| brush.shadow(&Rect::new(14, 12, 12, 12), 2, 8, 2, 120));
+        // 회색뿐이다(검은색을 겹친 것), 먼 곳은 흰색 그대로
+        assert!(px.iter().all(|&p| p & 0xff == p >> 8 & 0xff && p & 0xff == p >> 16 & 0xff));
+        assert_eq!((px[0], px[39], px[39 * 40]), (WHITE, WHITE, WHITE));
+        // 네모에서 멀어질수록 옅다(오른쪽으로 · 아래로)
+        let right: Vec<u32> = (26..36).map(|x| at(&px, x, 20)).collect();
+        assert!(right.windows(2).all(|w| w[0] <= w[1]) && right[0] < 200 && right[9] == 255, "{right:?}");
+        let down: Vec<u32> = (24..38).map(|y| at(&px, 20, y)).collect();
+        assert!(down.windows(2).all(|w| w[0] <= w[1]) && down[0] < 200 && down[13] == 255, "{down:?}");
+        // 아래로 내렸으므로 아래쪽이 위쪽보다 진하다(가장자리에서 같은 거리 5)
+        assert!(at(&px, 20, 28) < at(&px, 20, 7), "{} {}", at(&px, 20, 28), at(&px, 20, 7));
+        // GDI+를 쓸 수 없으면 그리지 않는다
+        let px = drawn(false, |brush| brush.shadow(&Rect::new(14, 12, 12, 12), 2, 8, 2, 120));
+        assert!(px.iter().all(|&p| p == WHITE));
     }
 
     #[test]
