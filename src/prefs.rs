@@ -373,12 +373,12 @@ impl State {
     }
 
     /// 토글(hit)의 손잡이가 새 자리로 미끄러지기 시작한다(값을 바꾼 직후에 부른다). 미끄러지는 중에 다시 누르면
-    /// 지금 자리에서 돌아간다.
-    /// Windows의 "애니메이션 효과"(SPI_GETCLIENTAREAANIMATION)가 꺼져 있으면 미끄러지지 않게 해 보았다가 뺐다 —
-    /// 그 설정이 꺼진 PC가 흔하고(이 프로그램을 만든 PC도 그랬다) 그러면 넣은 움직임이 아예 보이지 않는다
-    fn slide(&mut self, hit: Hit, now: Instant) {
+    /// 지금 자리에서 돌아간다. animate가 아니면 미끄러지지 않고 바로 그 자리에 둔다 — Windows의 "애니메이션 효과"가
+    /// 꺼져 있을 때다(win::animations. 사용자가 그 설정을 따르기로 정했다 — 꺼 둔 PC에서는 움직임이 보이지 않는 것이 맞다)
+    fn slide(&mut self, hit: Hit, now: Instant, animate: bool) {
         let Some(i) = TOGGLES.iter().position(|&t| t == hit) else { return };
-        self.knobs[i].moving = Some((self.knobs[i].at, now));
+        let at = self.knobs[i].at;
+        self.knobs[i] = if animate { Knob { at, moving: Some((at, now)) } } else { Knob { at: self.is_on(hit) as u8 as f64, moving: None } };
     }
 
     /// 미끄러지는 손잡이들을 now의 자리로 옮긴다. 아직 미끄러지는 것이 있으면 true
@@ -682,9 +682,13 @@ unsafe fn click(hwnd: HWND, hit: Hit) {
         }
     }
     if TOGGLES.contains(&hit) {
-        // 손잡이가 새 자리로 미끄러진다 — 타이머가 다 올 때까지 다시 그리게 한다
-        st.slide(hit, Instant::now());
-        SetTimer(hwnd, TIMER_SLIDE, 10, None);
+        // 손잡이가 새 자리로 미끄러진다 — 타이머가 다 올 때까지 다시 그리게 한다.
+        // Windows의 "애니메이션 효과"가 꺼져 있으면 바로 옮긴다(누를 때마다 읽는다 — 창을 띄운 채 설정을 바꿔도 따른다)
+        let animate = win::animations();
+        st.slide(hit, Instant::now(), animate);
+        if animate {
+            SetTimer(hwnd, TIMER_SLIDE, 10, None);
+        }
     }
     InvalidateRect(hwnd, null(), 0);
 }
@@ -1197,7 +1201,7 @@ mod tests {
         let gone = |st: &State| (st.knobs[2].at - from).abs();
         // 누른다: 미끄러지는 중에는 사이의 자리다. 다른 토글은 그대로
         st.set.tray = !was;
-        st.slide(Hit::Tray, t0);
+        st.slide(Hit::Tray, t0, true);
         assert_eq!(st.knobs[2].at, from);
         assert!(st.step(ms(50)));
         let mid = gone(&st);
@@ -1205,7 +1209,7 @@ mod tests {
         assert_eq!([st.knobs[0].at, st.knobs[1].at], [value(st.set.open(true)), value(st.set.open(false))]);
         // 미끄러지는 중에 다시 누르면 그 자리에서 돌아간다(튀지 않는다)
         st.set.tray = was;
-        st.slide(Hit::Tray, ms(50));
+        st.slide(Hit::Tray, ms(50), true);
         assert_eq!(gone(&st), mid);
         assert!(st.step(ms(70)));
         assert!(gone(&st) < mid && gone(&st) > 0.0);
@@ -1214,12 +1218,23 @@ mod tests {
         assert_eq!((st.knobs[2].at, st.knobs[2].moving.is_none()), (from, true));
         // 끝까지 가는 것도 본다: 시간이 넉넉히 지난 뒤에 한 번만 불러도 그 자리다
         st.set.tray = !was;
-        st.slide(Hit::Tray, ms(300));
+        st.slide(Hit::Tray, ms(300), true);
         assert!(!st.step(ms(900)));
         assert_eq!(st.knobs[2].at, to);
+        // Windows의 애니메이션 효과가 꺼져 있으면 미끄러지지 않고 바로 그 자리다. 미끄러지던 중이었어도 그렇다
+        st.set.tray = was;
+        st.slide(Hit::Tray, ms(1000), false);
+        assert_eq!((st.knobs[2].at, st.knobs[2].moving.is_none()), (from, true));
+        assert!(!st.step(ms(1000)));
+        st.set.tray = !was;
+        st.slide(Hit::Tray, ms(1100), true);
+        assert!(st.step(ms(1130)));
+        st.set.tray = was;
+        st.slide(Hit::Tray, ms(1130), false);
+        assert_eq!((st.knobs[2].at, st.step(ms(1131))), (from, false));
         // 토글이 아닌 것은 아무 일도 없다
-        st.slide(Hit::Save, ms(900));
-        assert!(!st.step(ms(901)));
+        st.slide(Hit::Save, ms(1200), true);
+        assert!(!st.step(ms(1201)));
         unsafe { st.free() };
     }
 

@@ -371,6 +371,13 @@ fn shadow_layers(spread: i32, strength: u8) -> Vec<(i32, u8)> {
     (1..=spread).rev().map(|i| (i, (piled(i) - if i < spread { piled(i + 1) } else { 0 }) as u8)).filter(|&(_, a)| a > 0).collect()
 }
 
+/// 창 안의 움직임을 보여도 되는가: Windows의 "애니메이션 효과"(설정 → 접근성 → 시각 효과)가 켜져 있는가. 못 읽으면 보인다
+pub fn animations() -> bool {
+    let mut on: BOOL = 1;
+    unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut on as *mut BOOL as *mut _, 0) };
+    on != 0
+}
+
 /// Windows의 앱 모드가 밝은 쪽인가(설정 → 개인 설정 → 색 → 앱 모드). 못 읽으면 None
 pub fn apps_light() -> Option<bool> {
     use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
@@ -651,5 +658,6 @@ mod tests {
     fn reads_app_mode() {
         // Windows 10 1809부터 있는 값이다. 값이 무엇이든 읽히기만 하면 된다(없는 PC에서는 None — 그때는 어둡게 그린다)
         let _ = apps_light();
+        let _ = animations();
     }
 }
