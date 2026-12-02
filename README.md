@@ -11,7 +11,7 @@ Built for the short "click here, then here" clips that go into forum posts, docs
 
 <img src="docs/demo.en.webp" width="760" alt="Picking a region, adjusting it, recording, and stopping with F9">
 
-<sub>Recorded with screen2webp itself — 17 s · 189 frames · 920×820 · <b>255 KB</b></sub>
+<sub>Recorded with screen2webp itself — 18.5 s · 210 frames · 920×820 · <b>513 KB</b></sub>
 
 </div>
 
@@ -23,9 +23,9 @@ Animated WebP is full color, plays wherever an image does, and — recorded the 
 
 <div align="center">
 
-<img src="docs/result.en.webp" width="560" alt="The recorded clip: a settings panel being operated">
+<img src="docs/result.en.webp" width="560" alt="The recorded clip: an animation test page">
 
-<sub>7.4 s · 44 frames · 832×552 · <b>31 KB</b></sub>
+<sub>7.8 s · 53 frames · 832×552 · <b>93 KB</b></sub>
 
 </div>
 

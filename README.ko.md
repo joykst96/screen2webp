@@ -11,7 +11,7 @@
 
 <img src="docs/demo.ko.webp" width="760" alt="영역을 고르고, 고치고, 녹화하고, F9로 멈추는 모습">
 
-<sub>screen2webp로 직접 녹화한 것 — 17초 · 203프레임 · 920×820 · <b>247KB</b></sub>
+<sub>screen2webp로 직접 녹화한 것 — 18.4초 · 220프레임 · 920×820 · <b>515KB</b></sub>
 
 </div>
 
@@ -23,9 +23,9 @@
 
 <div align="center">
 
-<img src="docs/result.ko.webp" width="560" alt="녹화된 결과: 설정 화면을 조작하는 장면">
+<img src="docs/result.ko.webp" width="560" alt="녹화된 결과: 애니메이션 시험 화면">
 
-<sub>7.4초 · 46프레임 · 832×552 · <b>32KB</b></sub>
+<sub>8.2초 · 55프레임 · 832×552 · <b>101KB</b></sub>
 
 </div>
 
