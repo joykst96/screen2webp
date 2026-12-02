@@ -256,7 +256,9 @@ class Recorder:
             for i, t in enumerate(ts):
                 raw(i).save(dump / f"{i:04d}-{t:07.2f}.png")
         out.parent.mkdir(parents=True, exist_ok=True)
-        opts = dict(save_all=True, duration=ms, loop=0, quality=quality, method=4 if fast else 6, minimize_size=not fast)
+        # method는 6이 아니라 4다: 6에 투명도 화질 100(기본)이면 libwebp가 투명도 판을 모든 조합을 다 해 보는 식으로 눌러서
+        # 13~21배 느리다(안 바뀐 픽셀이 투명으로 들어가므로 프레임마다 그 길을 탄다). 4로 낮춰도 용량은 0.1~1% 늘 뿐이다.
+        opts = dict(save_all=True, duration=ms, loop=0, quality=quality, method=4, minimize_size=not fast)
         done = False
         if lazy:
             # 프레임을 한 장씩 풀어서 넘긴다. 전부 풀어 두면 장당 w*h*3바이트(920x900이면 2.5MB)라 긴 녹화에서 메모리가 넘친다.

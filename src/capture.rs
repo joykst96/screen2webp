@@ -55,15 +55,20 @@ pub struct Recording {
 
 impl Recording {
     /// 프레임을 처음부터 차례로 풀어 f(번호, RGB)에 넘긴다. 한 번에 한 장만 메모리에 풀려 있다.
-    pub fn each(&self, mut f: impl FnMut(usize, &[u8]) -> Result<(), String>) -> Result<(), String> {
+    pub fn each(&self, f: impl FnMut(usize, &[u8]) -> Result<(), String>) -> Result<(), String> {
         let mut cur = vec![0u8; self.w as usize * self.h as usize * 3];
-        for (i, fr) in self.frames.iter().enumerate() {
-            let delta = lz4_flex::decompress_size_prepended(&fr.delta).map_err(|e| format!("프레임 {i}을 풀지 못했습니다: {e}"))?;
+        self.each_from(&mut cur, 0..self.frames.len(), f)
+    }
+
+    /// cur(프레임 range.start의 바로 앞 화면, 처음이면 0)에서 이어서 range의 프레임을 푼다. 끝나면 cur는 마지막으로 푼 화면이다.
+    pub fn each_from(&self, cur: &mut [u8], range: std::ops::Range<usize>, mut f: impl FnMut(usize, &[u8]) -> Result<(), String>) -> Result<(), String> {
+        for i in range {
+            let delta = lz4_flex::decompress_size_prepended(&self.frames[i].delta).map_err(|e| format!("프레임 {i}을 풀지 못했습니다: {e}"))?;
             if delta.len() != cur.len() {
                 return Err(format!("프레임 {i}의 크기가 맞지 않습니다."));
             }
-            xor_into(&mut cur, &delta);
-            f(i, &cur)?;
+            xor_into(cur, &delta);
+            f(i, cur)?;
         }
         Ok(())
     }

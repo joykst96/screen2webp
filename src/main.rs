@@ -94,6 +94,9 @@ struct Args {
     /// (시험용) 프레임 PNG 폴더를 다시 묶는다 — 파이썬판과 결과를 견줄 때
     #[arg(long, hide = true, value_name = "폴더")]
     encode_frames: Option<PathBuf>,
+    /// (시험용) 묶는 일꾼 수(0 = 코어 수만큼, 1 = 한 줄로 — Pillow와 같은 파일이 나온다)
+    #[arg(long, hide = true, default_value_t = 0, value_name = "N")]
+    jobs: usize,
     /// (시험용) --region을 한 번 찍어 PNG로 남긴다
     #[arg(long, hide = true, value_name = "파일")]
     grab_png: Option<PathBuf>,
@@ -143,7 +146,7 @@ fn run(a: Args, fps_given: bool) -> Result<(), String> {
     if !(a.fps > 0.0) {
         return Err("--fps는 0보다 커야 합니다.".into());
     }
-    let opts = encode::Options { quality: a.quality, max_width: a.max_width, lead: a.lead, tail: a.tail, max_still: a.max_still, fast: a.fast, dump: None };
+    let opts = encode::Options { quality: a.quality, max_width: a.max_width, lead: a.lead, tail: a.tail, max_still: a.max_still, fast: a.fast, dump: None, jobs: a.jobs };
     let default_out = || PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join("Pictures").join("screen2webp");
     let mut out = a.out.clone().unwrap_or_else(default_out);
     if !out.extension().is_some_and(|e| e.eq_ignore_ascii_case("webp")) {
@@ -153,7 +156,9 @@ fn run(a: Args, fps_given: bool) -> Result<(), String> {
 
     if let Some(dir) = &a.encode_frames {
         let rec = encode::load_frames(dir, 0.0)?;
+        let t = std::time::Instant::now();
         let info = encode::save(&rec, &out, &opts, &AtomicUsize::new(0), &AtomicBool::new(false))?;
+        say(&format!("묶는 데 {:.2}초", t.elapsed().as_secs_f64()));
         report(&info);
         return Ok(());
     }
