@@ -75,13 +75,17 @@
 
 ## 준비
 
-Windows 10 · 11. 받아 쓸 수 있는 빌드는 아직 없다 — [Rust](https://rustup.rs)로 한 번 빌드한다.
+Windows 10 · 11, 64비트. [최신 릴리즈](https://github.com/joykst96/screen2webp/releases/latest)에서 `screen2webp.exe`를 받아 실행한다 — 파일 하나라 설치도 런타임도 필요 없다. 코드 서명이 없어서 처음 실행할 때 Windows SmartScreen 경고가 뜰 수 있다("추가 정보" → "실행"). 파일의 SHA-256은 릴리즈 노트에 있다.
+
+창 없는 프로그램이라 더블클릭해도 터미널 창이 뜨지 않는다. 자주 쓴다면 바로가기를 만들어 두거나, 환경설정에서 백그라운드 상주를 켜고 단축키로 띄운다. Windows를 켤 때 띄우려면 받은 파일을 다운로드 폴더가 아닌 제자리에 옮겨 두고 쓴다 — 바로가기는 그 자리를 가리킨다.
+
+**직접 빌드하려면** [Rust](https://rustup.rs)로 한 번 빌드한다.
 
 ```powershell
 cargo build --release
 ```
 
-`target\release\screen2webp.exe`가 생긴다. 창 없는 프로그램이라 더블클릭해도 터미널 창이 뜨지 않는다. 자주 쓴다면 바로가기를 만들어 두거나, 환경설정에서 백그라운드 상주를 켜고 단축키로 띄운다. 아이콘은 Windows SDK의 리소스 컴파일러(`rc.exe`)가 있으면 실행 파일에 들어간다 — 없으면 아이콘 없이 빌드되고, 쓰는 데는 지장이 없다.
+`target\release\screen2webp.exe`가 생긴다. 아이콘은 Windows SDK의 리소스 컴파일러(`rc.exe`)가 있으면 실행 파일에 들어간다 — 없으면 아이콘 없이 빌드되고, 쓰는 데는 지장이 없다.
 
 ## 쓰는 법
 

@@ -75,13 +75,17 @@ The parallel result decodes to the same video: same frame count and durations, f
 
 ## Get it
 
-Windows 10 / 11. There are no prebuilt downloads yet — build it once with [Rust](https://rustup.rs):
+Windows 10 / 11, 64-bit. Download `screen2webp.exe` from the [latest release](https://github.com/joykst96/screen2webp/releases/latest) and run it — a single file, no installer and no runtime. The file is not code-signed, so Windows SmartScreen may warn the first time you run it ("More info" → "Run anyway"); the release notes list its SHA-256.
+
+It is a windowless program: double-click it, make a shortcut to it, or let it live in the tray. If you plan to start it with Windows, first move it out of Downloads to a folder where it can stay — the shortcut points at that path.
+
+**Build it yourself** with [Rust](https://rustup.rs) instead:
 
 ```powershell
 cargo build --release
 ```
 
-This produces `target\release\screen2webp.exe`. It is a windowless program: double-click it, make a shortcut to it, or let it live in the tray. The icon is embedded when the Windows SDK resource compiler (`rc.exe`) is available; without it the build still works, just without an icon.
+This produces `target\release\screen2webp.exe`. The icon is embedded when the Windows SDK resource compiler (`rc.exe`) is available; without it the build still works, just without an icon.
 
 ## How to use
 
