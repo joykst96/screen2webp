@@ -46,6 +46,7 @@ enum Act {
     Kind(Kind),
     Mode(Mode),
     Last,
+    Settings,
     Close,
 }
 
@@ -122,6 +123,8 @@ struct State {
     press: Option<Rect>,
     last: Option<Rect>,
     result: Option<Rect>,
+    /// 위쪽 띠의 설정 단추를 눌렀다(영역을 고르지 않고 닫는다)
+    settings: bool,
     buttons: Vec<Button>,
     hover: Option<usize>,
     hint: Rect,
@@ -544,6 +547,14 @@ unsafe fn icon(hdc: HDC, act: Act, c: (i32, i32), u: f64, color: COLORREF) {
             line(-3.0, 2.5, 3.5, 2.5);
             line(-3.0, -2.5, 3.5, -2.5);
         }
+        Act::Settings => {
+            // 톱니바퀴: 동그라미와 여덟 개의 이
+            Ellipse(hdc, c.0 + p(-3.5), c.1 + p(-3.5), c.0 + p(3.5) + 1, c.1 + p(3.5) + 1);
+            for k in 0..8 {
+                let (s, co) = (k as f64 * std::f64::consts::FRAC_PI_4).sin_cos();
+                line(co * 5.0, s * 5.0, co * 7.5, s * 7.5);
+            }
+        }
         Act::Close => {
             line(-5.0, -5.0, 5.5, 5.5);
             line(5.0, -5.0, -5.5, 5.5);
@@ -620,6 +631,10 @@ unsafe extern "system" fn tool_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
                         st.settle(r);
                     }
                 }
+                Some(Act::Settings) => {
+                    st.settings = true;
+                    PostQuitMessage(0);
+                }
                 Some(Act::Close) => PostQuitMessage(0),
                 None => {}
             }
@@ -677,13 +692,21 @@ pub struct Picked {
     pub image: bool,
 }
 
+/// 고르는 화면이 어떻게 끝났는가
+pub enum Pick {
+    Region(Picked),
+    /// 위쪽 띠의 설정 단추를 눌렀다. 그때 이미지를 골라 두었으면 true(환경설정 창을 닫고 돌아올 때 그대로 띄운다)
+    Settings(bool),
+    Cancel,
+}
+
 /// 녹화인지 이미지인지, 영역과 프레임 수를 고른다. last는 지난번에 고른 영역(있으면 "지난 영역" 단추가 생긴다),
-/// fps는 처음 보여 줄 프레임 수. image면 위쪽 띠가 이미지를 고른 채로 뜬다(--image). 취소하면 None
-pub fn pick(mons: &[Monitor], last: Option<Rect>, fps: f64, image: bool) -> Option<Picked> {
+/// fps는 처음 보여 줄 프레임 수. image면 위쪽 띠가 이미지를 고른 채로 뜬다(--image)
+pub fn pick(mons: &[Monitor], last: Option<Rect>, fps: f64, image: bool) -> Pick {
     let vs = geom::bounds(mons);
     let (cx, cy) = win::cursor_pos();
     // 띠는 마우스가 있는 모니터의 위쪽 가운데에 띄운다
-    let home = mons.iter().find(|m| m.rect.contains(cx, cy)).or(mons.first())?;
+    let Some(home) = mons.iter().find(|m| m.rect.contains(cx, cy)).or(mons.first()) else { return Pick::Cancel };
     unsafe {
         win::register_class("screen2webp.pick", Some(overlay_proc), IDC_CROSS, null_mut());
         win::register_class("screen2webp.tool", Some(tool_proc), IDC_ARROW, null_mut());
@@ -693,7 +716,7 @@ pub fn pick(mons: &[Monitor], last: Option<Rect>, fps: f64, image: bool) -> Opti
         win::register_class("screen2webp.go", Some(go_proc), IDC_ARROW, null_mut());
         let go = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, wide("screen2webp.go").as_ptr(), wide("screen2webp").as_ptr(), WS_POPUP, 0, 0, 10, 10, overlay, null_mut(), win::hinstance(), null());
         if overlay.is_null() || tool.is_null() || go.is_null() {
-            return None;
+            return Pick::Cancel;
         }
 
         // 덮개에 올릴 그림(32비트, 알파를 미리 곱한 색)
@@ -710,7 +733,7 @@ pub fn pick(mons: &[Monitor], last: Option<Rect>, fps: f64, image: bool) -> Opti
         if bmp.is_null() || bits.is_null() {
             ReleaseDC(null_mut(), screen);
             DestroyWindow(overlay);
-            return None;
+            return Pick::Cancel;
         }
         let old = SelectObject(mem, bmp);
 
@@ -734,6 +757,7 @@ pub fn pick(mons: &[Monitor], last: Option<Rect>, fps: f64, image: bool) -> Opti
             press: None,
             last,
             result: None,
+            settings: false,
             buttons: Vec::new(),
             hover: None,
             hint: Rect::new(0, 0, 0, 0),
@@ -764,17 +788,18 @@ pub fn pick(mons: &[Monitor], last: Option<Rect>, fps: f64, image: bool) -> Opti
         st.go_cancel = Rect::new(st.go_plus.right() + st.px(10.0), top, cw + st.px(18.0), ih);
         st.go_size = (st.go_cancel.right() + st.px(5.0), gh);
 
-        // 띠의 단추를 늘어놓는다: 동영상 · 이미지 | 사각형 · 창 · 전체 화면 · (지난 영역) · 닫기
+        // 띠의 단추를 늘어놓는다: 동영상 · 이미지 | 사각형 · 창 · 전체 화면 · (지난 영역) · 설정 · 닫기
         let (m, bh) = (st.px(6.0), st.px(36.0));
         let mut x = m;
         let mut items: Vec<(Act, &'static str)> = vec![(Act::Kind(Kind::Video), "동영상"), (Act::Kind(Kind::Image), "이미지"), (Act::Mode(Mode::Rect), "사각형"), (Act::Mode(Mode::Window), "창"), (Act::Mode(Mode::Screen), "전체 화면")];
         if last.is_some() {
             items.push((Act::Last, "지난 영역"));
         }
+        items.push((Act::Settings, ""));
         items.push((Act::Close, ""));
         for (act, text) in items {
             let w = if text.is_empty() { st.px(40.0) } else { st.px(12.0 + 16.0 + 8.0 + 14.0) + win::text_size(screen, st.font, text).0 };
-            if act == Act::Close {
+            if act == Act::Settings {
                 x += st.px(6.0);
             }
             st.buttons.push(Button { r: Rect::new(x, m, w, bh), act, text });
@@ -833,7 +858,12 @@ pub fn pick(mons: &[Monitor], last: Option<Rect>, fps: f64, image: bool) -> Opti
         let mut m: MSG = zeroed();
         while PeekMessageW(&mut m, null_mut(), 0, 0, PM_REMOVE) != 0 {}
         std::thread::sleep(std::time::Duration::from_millis(200));
-        st.result.map(|region| Picked { region, fps: st.fps, image: st.kind == Kind::Image })
+        let image = st.kind == Kind::Image;
+        match st.result {
+            _ if st.settings => Pick::Settings(image),
+            Some(region) => Pick::Region(Picked { region, fps: st.fps, image }),
+            None => Pick::Cancel,
+        }
     }
 }
 

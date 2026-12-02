@@ -53,6 +53,36 @@ pub fn parse_key(text: &str) -> Result<(u32, u32), String> {
     vk.map(|v| (mods, v)).ok_or_else(|| format!("키가 없습니다: {text}"))
 }
 
+/// parse_key의 반대: (조합 키, 가상 키 코드) → "ctrl+shift+f9". parse_key가 모르는 키면 None
+pub fn key_text(mods: u32, vk: u32) -> Option<String> {
+    let name = match vk {
+        0x1B => "esc".to_string(),
+        0x20 => "space".into(),
+        0x0D => "enter".into(),
+        0x13 => "pause".into(),
+        0x91 => "scrolllock".into(),
+        0x2C => "printscreen".into(),
+        0x70..=0x87 => format!("f{}", vk - 0x70 + 1),
+        0x30..=0x39 | 0x41..=0x5A => (vk as u8 as char).to_ascii_lowercase().to_string(),
+        _ => return None,
+    };
+    let mods: String = [(MOD_CONTROL, "ctrl+"), (MOD_ALT, "alt+"), (MOD_SHIFT, "shift+"), (MOD_WIN, "win+")].iter().filter(|(m, _)| mods & m != 0).map(|(_, n)| *n).collect();
+    Some(mods + &name)
+}
+
+/// 화면에 보여 줄 때의 모양: "ctrl+shift+f9" → "Ctrl+Shift+F9"
+pub fn key_label(text: &str) -> String {
+    let part = |p: &str| {
+        let fkey = p.len() > 1 && p.starts_with('f') && p[1..].chars().all(|c| c.is_ascii_digit());
+        if fkey || p.chars().count() == 1 {
+            p.to_uppercase()
+        } else {
+            p[..1].to_uppercase() + &p[1..]
+        }
+    };
+    text.to_lowercase().replace(' ', "").split('+').filter(|p| !p.is_empty()).map(part).collect::<Vec<_>>().join("+")
+}
+
 enum Phase {
     /// 테두리가 그려지기를 기다린다
     Wait,
@@ -306,5 +336,25 @@ pub fn record(cap: capture::Options, key: &str, seconds: f64, mons: &[Monitor], 
             Some(Err(e)) => Err(e),
             None => Ok(None),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_round_trip() {
+        for text in ["f9", "ctrl+shift+f9", "ctrl+alt+r", "alt+shift+1", "ctrl+f24", "shift+space", "pause"] {
+            let (mods, vk) = parse_key(text).unwrap();
+            assert_eq!(key_text(mods, vk).as_deref(), Some(text));
+        }
+        // 조합 키의 차례는 늘 ctrl · alt · shift · win
+        let (mods, vk) = parse_key("Shift+Ctrl+A").unwrap();
+        assert_eq!(key_text(mods, vk).as_deref(), Some("ctrl+shift+a"));
+        assert_eq!(key_text(0, 0xBA), None); // ; — parse_key가 모르는 키
+        assert_eq!(key_label("ctrl+shift+f9"), "Ctrl+Shift+F9");
+        assert_eq!(key_label("alt+r"), "Alt+R");
+        assert_eq!(key_label("pause"), "Pause");
     }
 }

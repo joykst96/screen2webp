@@ -58,7 +58,7 @@ impl Monitor {
 
 /// 영역이 가장 넓게 걸친 모니터. 어느 모니터에도 안 걸치면 None
 pub fn home_monitor<'a>(region: &Rect, mons: &'a [Monitor]) -> Option<&'a Monitor> {
-    // 넓이가 같으면 앞의 것(파이썬판의 max와 같다)
+    // 넓이가 같으면 앞의 것
     let mut best: Option<(&Monitor, i64)> = None;
     for m in mons {
         let a = region.overlap(&m.rect);
@@ -214,7 +214,7 @@ mod tests {
         assert_eq!(adjust(&r(-1720, 200, 400, 300), (-1, 0), -5000, 0, &vs, 16), r(-2560, 200, 1240, 300));
     }
 
-    /// 파이썬판 dev/check.py와 같은 값
+    /// 예전 파이썬판의 시험과 같은 값
     #[test]
     fn bar_spots() {
         assert_eq!(bar(r(200, 200, 400, 300), &one()), Some((350, 509)));

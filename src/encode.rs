@@ -459,7 +459,7 @@ pub fn save_image(rgb: &[u8], w: u32, h: u32, out: &Path) -> Result<Still, Strin
     Ok(Still { path: out.to_path_buf(), size: (w, h), kb: (bytes as f64 / 1024.0).round() as u64 })
 }
 
-/// 프레임 PNG 폴더("NNNN-초.png", `--frames`가 남긴 것)를 찍은 것처럼 읽어 들인다. 파이썬판과 결과를 견줄 때 쓴다.
+/// 프레임 PNG 폴더("NNNN-초.png", `--frames`가 남긴 것)를 찍은 것처럼 읽어 들인다. Pillow로 묶은 것과 결과를 견줄 때 쓴다.
 pub fn load_frames(dir: &Path, tail_gap: f64) -> Result<Recording, String> {
     let mut files: Vec<(f64, PathBuf)> = Vec::new();
     for f in std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?.flatten() {

@@ -88,6 +88,25 @@ pub fn attach_console() -> bool {
     }
 }
 
+/// 이 실행 파일을 args를 주어 따로 띄운다. 핸들을 물려주지 않는다 — 물려주면 이 프로그램의 출력을 파이프로 받는 쪽이
+/// 띄운 것(상주 프로그램)이 끝날 때까지 기다리게 된다(std의 Command는 표준 입출력을 막아도 다른 핸들은 물려준다)
+pub fn spawn_detached(args: &str) -> bool {
+    use windows_sys::Win32::System::Threading::{CreateProcessW, PROCESS_INFORMATION, STARTUPINFOW};
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let mut cmd = wide(&format!("\"{}\" {args}", exe.display()));
+    unsafe {
+        let mut si: STARTUPINFOW = zeroed();
+        si.cb = size_of::<STARTUPINFOW>() as u32;
+        let mut pi: PROCESS_INFORMATION = zeroed();
+        let ok = CreateProcessW(null(), cmd.as_mut_ptr(), null(), null(), 0, 0, null(), null(), &si, &mut pi) != 0;
+        if ok {
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+        }
+        ok
+    }
+}
+
 pub fn message_box(text: &str) {
     unsafe { MessageBoxW(null_mut(), wide(text).as_ptr(), wide("screen2webp").as_ptr(), MB_ICONERROR) };
 }
@@ -167,14 +186,118 @@ pub fn fill(hdc: HDC, r: &Rect, color: COLORREF) {
 
 /// 사각형 안에 글자를 그린다(세로 가운데). center면 가로도 가운데
 pub fn draw_text(hdc: HDC, font: HFONT, s: &str, r: &Rect, color: COLORREF, center: bool) {
+    draw_text_with(hdc, font, s, r, color, if center { DT_CENTER } else { DT_LEFT });
+}
+
+/// 폴더 길처럼 긴 글자: 사각형에 다 안 들어가면 가운데를 …으로 줄인다
+pub fn draw_path(hdc: HDC, font: HFONT, s: &str, r: &Rect, color: COLORREF) {
+    draw_text_with(hdc, font, s, r, color, DT_LEFT | DT_PATH_ELLIPSIS);
+}
+
+fn draw_text_with(hdc: HDC, font: HFONT, s: &str, r: &Rect, color: COLORREF, flags: u32) {
     unsafe {
         let old = SelectObject(hdc, font);
         SetBkMode(hdc, TRANSPARENT as i32);
         SetTextColor(hdc, color);
         let w = wide(s);
         let mut rc = RECT { left: r.x, top: r.y, right: r.right(), bottom: r.bottom() };
-        DrawTextW(hdc, w.as_ptr(), (w.len() - 1) as i32, &mut rc, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | if center { DT_CENTER } else { DT_LEFT });
+        DrawTextW(hdc, w.as_ptr(), (w.len() - 1) as i32, &mut rc, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | flags);
         SelectObject(hdc, old);
+    }
+}
+
+/// 이 프로그램의 아이콘(빨간 동그라미). 아이콘 파일을 실행 파일에 넣지 않고 그려서 만든다 — 트레이 · 환경설정 창이 쓴다
+pub fn app_icon(size: i32) -> HICON {
+    unsafe {
+        let n = size.clamp(8, 256) as usize;
+        let mut bi: BITMAPINFO = zeroed();
+        bi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+        bi.bmiHeader.biWidth = n as i32;
+        bi.bmiHeader.biHeight = -(n as i32);
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        let mut bits: *mut core::ffi::c_void = null_mut();
+        let screen = GetDC(null_mut());
+        let color = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+        ReleaseDC(null_mut(), screen);
+        if color.is_null() || bits.is_null() {
+            return LoadIconW(null_mut(), IDI_APPLICATION);
+        }
+        let px = std::slice::from_raw_parts_mut(bits as *mut u32, n * n);
+        let (c, r) = (n as f64 / 2.0, n as f64 * 0.42);
+        for (i, p) in px.iter_mut().enumerate() {
+            // 가장자리가 매끄럽게: 픽셀을 4x4로 나눠 동그라미 안에 든 만큼을 투명도로
+            let inside = (0..16).filter(|k| ((i % n) as f64 + (0.5 + (k % 4) as f64) / 4.0 - c).hypot((i / n) as f64 + (0.5 + (k / 4) as f64) / 4.0 - c) <= r).count() as u32;
+            *p = (inside * 255 / 16) << 24 | 0xe2_50_41;
+        }
+        let mask = CreateBitmap(n as i32, n as i32, 1, 1, null());
+        let info = ICONINFO { fIcon: 1, xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: color };
+        let icon = CreateIconIndirect(&info);
+        DeleteObject(color);
+        DeleteObject(mask);
+        icon
+    }
+}
+
+/// 폴더를 고르는 창(탐색기 모양). start에서 시작한다. 취소하면 None.
+/// windows-sys에는 COM 인터페이스가 없어서 IFileOpenDialog · IShellItem의 함수 표를 자리 번호로 부른다
+pub fn pick_folder(owner: HWND, start: &std::path::Path) -> Option<String> {
+    use windows_sys::core::GUID;
+    use windows_sys::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
+    use windows_sys::Win32::UI::Shell::SHCreateItemFromParsingName;
+    type Obj = *mut core::ffi::c_void;
+    const FILE_OPEN_DIALOG: GUID = GUID::from_u128(0xdc1c5a9c_e88a_4dde_a5a1_60f82a20aef7);
+    const IFILE_OPEN_DIALOG: GUID = GUID::from_u128(0xd57c7288_d4ad_4768_be02_9d969532d960);
+    const ISHELL_ITEM: GUID = GUID::from_u128(0x43826d1e_e718_42ee_bc55_a1e261c37bfe);
+    const FOS_PICKFOLDERS: u32 = 0x20;
+    const FOS_FORCEFILESYSTEM: u32 = 0x40;
+    const SIGDN_FILESYSPATH: u32 = 0x8005_8000;
+    /// 함수 표의 index번째 함수
+    unsafe fn slot<F: Copy>(obj: Obj, index: usize) -> F {
+        let table = *(obj as *const *const usize);
+        std::mem::transmute_copy::<usize, F>(&*table.add(index))
+    }
+    unsafe fn release(obj: Obj) {
+        let f: unsafe extern "system" fn(Obj) -> u32 = slot(obj, 2);
+        f(obj);
+    }
+    unsafe {
+        let init = CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32);
+        let mut out = None;
+        let mut dlg: Obj = null_mut();
+        if CoCreateInstance(&FILE_OPEN_DIALOG, null_mut(), CLSCTX_INPROC_SERVER, &IFILE_OPEN_DIALOG, &mut dlg) >= 0 && !dlg.is_null() {
+            // IUnknown 0~2 · IModalWindow::Show 3 · IFileDialog: SetOptions 9 · GetOptions 10 · SetFolder 12 · GetResult 20
+            let show: unsafe extern "system" fn(Obj, HWND) -> i32 = slot(dlg, 3);
+            let set_options: unsafe extern "system" fn(Obj, u32) -> i32 = slot(dlg, 9);
+            let get_options: unsafe extern "system" fn(Obj, *mut u32) -> i32 = slot(dlg, 10);
+            let set_folder: unsafe extern "system" fn(Obj, Obj) -> i32 = slot(dlg, 12);
+            let get_result: unsafe extern "system" fn(Obj, *mut Obj) -> i32 = slot(dlg, 20);
+            let mut opt = 0u32;
+            get_options(dlg, &mut opt);
+            set_options(dlg, opt | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
+            let mut item: Obj = null_mut();
+            if SHCreateItemFromParsingName(wide(&start.to_string_lossy()).as_ptr(), null_mut(), &ISHELL_ITEM, &mut item) >= 0 && !item.is_null() {
+                set_folder(dlg, item);
+                release(item);
+            }
+            let mut res: Obj = null_mut();
+            if show(dlg, owner) >= 0 && get_result(dlg, &mut res) >= 0 && !res.is_null() {
+                // IShellItem::GetDisplayName 5
+                let name: unsafe extern "system" fn(Obj, u32, *mut *mut u16) -> i32 = slot(res, 5);
+                let mut p: *mut u16 = null_mut();
+                if name(res, SIGDN_FILESYSPATH, &mut p) >= 0 && !p.is_null() {
+                    let len = (0..).take_while(|&i| *p.add(i) != 0).count();
+                    out = Some(String::from_utf16_lossy(std::slice::from_raw_parts(p, len)));
+                    CoTaskMemFree(p as *const _);
+                }
+                release(res);
+            }
+            release(dlg);
+        }
+        if init >= 0 {
+            CoUninitialize();
+        }
+        out
     }
 }
 

@@ -10,6 +10,9 @@ mod capture;
 mod encode;
 mod geom;
 mod pick;
+mod prefs;
+mod settings;
+mod tray;
 mod ui;
 mod win;
 
@@ -21,6 +24,7 @@ use std::sync::Arc;
 use clap::{CommandFactory, FromArgMatches, Parser};
 
 use geom::Rect;
+use settings::Settings;
 
 const HELP: &str = "\
 {about}
@@ -33,7 +37,8 @@ const HELP: &str = "\
   screen2webp                                   동영상 · 이미지를 고르고 영역을 고른다(녹화는 F9로 정지)
   screen2webp --last                            지난번에 고른 영역 그대로
   screen2webp --region 100,100,920,600 --seconds 8   화면 조작 없이 8초
-  screen2webp --image --last                    지난 영역을 이미지 한 장으로(무손실, 클립보드에도 복사)";
+  screen2webp --image --last                    지난 영역을 이미지 한 장으로(무손실, 클립보드에도 복사)
+  screen2webp --settings                        환경설정(저장할 폴더 · 백그라운드 상주 · 단축키)";
 
 #[derive(Parser)]
 #[command(name = "screen2webp", about = "화면의 한 영역을 작은 움직이는 webp로 녹화한다. 이미지 한 장(무손실)도 찍는다.", help_template = HELP, disable_help_flag = true, next_help_heading = "옵션")]
@@ -89,10 +94,16 @@ struct Args {
     /// 끝난 뒤 탐색기로 파일을 보여 주지 않는다
     #[arg(long)]
     no_open: bool,
+    /// 환경설정 창을 띄운다(저장할 폴더 · 백그라운드 상주 · 단축키)
+    #[arg(long)]
+    settings: bool,
+    /// 백그라운드에 상주한다(트레이 아이콘 · 환경설정에서 정한 단축키)
+    #[arg(long)]
+    tray: bool,
     /// 이 안내를 보여 준다
     #[arg(long, short, action = clap::ArgAction::Help)]
     help: Option<bool>,
-    /// (시험용) 프레임 PNG 폴더를 다시 묶는다 — 파이썬판과 결과를 견줄 때
+    /// (시험용) 프레임 PNG 폴더를 다시 묶는다 — Pillow로 묶은 것과 결과를 견줄 때
     #[arg(long, hide = true, value_name = "폴더")]
     encode_frames: Option<PathBuf>,
     /// (시험용) 묶는 일꾼 수(0 = 코어 수만큼, 1 = 한 줄로 — Pillow와 같은 파일이 나온다)
@@ -109,7 +120,7 @@ pub(crate) fn say(s: &str) {
     let _ = o.flush();
 }
 
-/// 지난번에 고른 영역을 적어 두는 파일(파이썬판과 같은 파일 · 같은 모양)
+/// 지난번에 고른 영역을 적어 두는 파일
 fn state_path() -> PathBuf {
     PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join(".screen2webp.json")
 }
@@ -121,7 +132,7 @@ fn load_last() -> Option<Rect> {
     parse_region(inner)
 }
 
-/// 지난번에 고르는 화면에서 고른 프레임 수(Rust판만 적는다 — 파이썬판은 region만 읽고 쓴다)
+/// 지난번에 고르는 화면에서 고른 프레임 수
 fn load_fps() -> Option<f64> {
     parse_fps(&std::fs::read_to_string(state_path()).ok()?)
 }
@@ -143,8 +154,9 @@ fn parse_region(s: &str) -> Option<Rect> {
 }
 
 /// 저장할 파일. 받은 것이 파일 이름(.webp, 이미지는 .png도)이면 그대로, 아니면 폴더로 보고 그 안에 날짜 · 시각으로 이름을 짓는다
-fn out_path(given: Option<&PathBuf>, image: bool) -> PathBuf {
-    let out = given.cloned().unwrap_or_else(|| PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join("Pictures").join("screen2webp"));
+/// 받은 것이 없으면 환경설정의 폴더(이미지 · 동영상 따로, 정하지 않았으면 사진\screen2webp)
+fn out_path(given: Option<&PathBuf>, image: bool, set: &Settings) -> PathBuf {
+    let out = given.cloned().unwrap_or_else(|| set.dir(image));
     if out.extension().is_some_and(|e| e.eq_ignore_ascii_case("webp") || (image && e.eq_ignore_ascii_case("png"))) {
         out
     } else {
@@ -157,13 +169,19 @@ fn run(a: Args, fps_given: bool) -> Result<(), String> {
     if !(a.fps > 0.0) {
         return Err("--fps는 0보다 커야 합니다.".into());
     }
+    if a.settings {
+        return prefs::show().map(|_| ());
+    }
+    if a.tray {
+        return tray::run();
+    }
     let opts = encode::Options { quality: a.quality, max_width: a.max_width, lead: a.lead, tail: a.tail, max_still: a.max_still, dump: None, jobs: a.jobs };
     let report = |info: &encode::Info| say(&format!("{}\n{:.1}초 · {}프레임 · {}x{} · {}KB", info.path.display(), info.seconds, info.frames, info.size.0, info.size.1, info.kb));
 
     if let Some(dir) = &a.encode_frames {
         let rec = encode::load_frames(dir, 0.0)?;
         let t = std::time::Instant::now();
-        let info = encode::save(&rec, &out_path(a.out.as_ref(), false), &opts, &AtomicUsize::new(0), &AtomicBool::new(false))?;
+        let info = encode::save(&rec, &out_path(a.out.as_ref(), false, &Settings::load()), &opts, &AtomicUsize::new(0), &AtomicBool::new(false))?;
         say(&format!("묶는 데 {:.2}초", t.elapsed().as_secs_f64()));
         report(&info);
         return Ok(());
@@ -180,19 +198,28 @@ fn run(a: Args, fps_given: bool) -> Result<(), String> {
     } else if a.last {
         load_last().ok_or("지난번에 고른 영역이 없습니다. --last 없이 한 번 고르세요.")?
     } else {
+        // 상주하기로 해 두었으면, 고르는 화면을 띄울 때 상주 프로그램도 돌고 있게 한다
+        tray::ensure(&Settings::load());
         let first = if fps_given { a.fps } else { picked_fps.unwrap_or(a.fps) };
-        match pick::pick(&mons, load_last().and_then(|r| geom::clip_region(&r, &mons)), first, a.image) {
-            Some(p) => {
-                // 이미지는 프레임 수를 고르는 단계가 없다 — 적어 둔 값을 건드리지 않는다
-                if !p.image {
-                    (fps, picked_fps) = (p.fps, Some(p.fps));
+        loop {
+            match pick::pick(&mons, load_last().and_then(|r| geom::clip_region(&r, &mons)), first, image) {
+                pick::Pick::Region(p) => {
+                    // 이미지는 프레임 수를 고르는 단계가 없다 — 적어 둔 값을 건드리지 않는다
+                    if !p.image {
+                        (fps, picked_fps) = (p.fps, Some(p.fps));
+                    }
+                    image = p.image;
+                    break p.region;
                 }
-                image = p.image;
-                p.region
-            }
-            None => {
-                say("취소했습니다.");
-                return Ok(());
+                // 위쪽 띠의 설정 단추: 환경설정 창을 닫으면 고르는 화면으로 돌아온다
+                pick::Pick::Settings(kind_image) => {
+                    image = kind_image;
+                    prefs::show()?;
+                }
+                pick::Pick::Cancel => {
+                    say("취소했습니다.");
+                    return Ok(());
+                }
             }
         }
     };
@@ -206,7 +233,7 @@ fn run(a: Args, fps_given: bool) -> Result<(), String> {
         return image::save_buffer(p, &rgb, region.w as u32, region.h as u32, image::ExtendedColorType::Rgb8).map_err(|e| e.to_string());
     }
     save_last(&region, picked_fps);
-    let out = out_path(a.out.as_ref(), image);
+    let out = out_path(a.out.as_ref(), image, &Settings::load());
 
     if image {
         say(&format!("영역 {}x{} (왼쪽 위 {},{})", region.w, region.h, region.x, region.y));
@@ -310,7 +337,7 @@ mod tests {
 
     #[test]
     fn out_paths() {
-        let p = |s: &str, image| out_path(Some(&PathBuf::from(s)), image);
+        let p = |s: &str, image| out_path(Some(&PathBuf::from(s)), image, &Settings::default());
         assert_eq!(p("a.webp", false), PathBuf::from("a.webp"));
         assert_eq!(p("a.WEBP", true), PathBuf::from("a.WEBP"));
         assert_eq!(p("a.png", true), PathBuf::from("a.png"));
@@ -322,5 +349,11 @@ mod tests {
         assert_eq!(img.parent(), Some(std::path::Path::new("shots")));
         let name = img.file_name().unwrap().to_string_lossy().into_owned();
         assert!(name.starts_with("img-") && name.ends_with(".webp"), "{name}");
+        // 저장할 곳을 주지 않으면 환경설정의 폴더(이미지 · 동영상 따로), 정하지 않은 쪽은 기본 폴더
+        let set = Settings { image_dir: r"D:\shots".into(), ..Settings::default() };
+        assert_eq!(out_path(None, true, &set).parent(), Some(std::path::Path::new(r"D:\shots")));
+        assert_eq!(out_path(None, false, &set).parent(), Some(settings::default_dir().as_path()));
+        // 저장할 곳을 주면 환경설정을 따르지 않는다
+        assert_eq!(out_path(Some(&PathBuf::from("a.webp")), true, &set), PathBuf::from("a.webp"));
     }
 }
