@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 472" width="920" height="472" font-family="'Segoe UI', 'Malgun Gothic', 'Apple SD Gothic Neo', 'Noto Sans KR', system-ui, sans-serif" role="img" aria-label="프레임을 4장씩 나눠 여러 코어에서 묶고, 다시 누르지 않고 한 파일로 이어 붙인다">
-<title>프레임을 4장씩 나눠 여러 코어에서 묶고, 다시 누르지 않고 한 파일로 이어 붙인다</title>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 472" width="920" height="472" font-family="'Segoe UI', 'Malgun Gothic', 'Apple SD Gothic Neo', 'Noto Sans KR', system-ui, sans-serif" role="img" aria-label="프레임을 4장씩 나눠 여러 코어에서 묶고, 다시 압축하지 않고 한 파일로 이어 붙인다">
+<title>프레임을 4장씩 나눠 여러 코어에서 묶고, 다시 압축하지 않고 한 파일로 이어 붙인다</title>
 <defs>
   <marker id="a" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1L9 5L1 9z" fill="#9AA3AF"/></marker>
   <pattern id="ck" width="12" height="12" patternUnits="userSpaceOnUse"><rect width="12" height="12" fill="#30353e"/><rect width="6" height="6" fill="#3b414c"/><rect x="6" y="6" width="6" height="6" fill="#3b414c"/></pattern>
@@ -45,7 +45,7 @@
 <text x="248" y="344" font-size="12.5" fill="#9AA3AF" font-weight="400" text-anchor="start" >앞 일감의 마지막 장을 먼저 넣는다(결과에서는 뺀다)</text>
 <text x="248" y="361" font-size="12.5" fill="#9AA3AF" font-weight="400" text-anchor="start" >— 일감의 첫 장도 차이만 저장된다</text>
 <rect x="630" y="150" width="92" height="72" rx="10" fill="#2A2F37" stroke="#5CC8A1" stroke-width="1.5"/>
-<text x="676" y="181" font-size="12.5" fill="#F4F5F7" font-weight="600" text-anchor="middle" >다시 누르지</text>
+<text x="676" y="181" font-size="12.5" fill="#F4F5F7" font-weight="600" text-anchor="middle" >다시 압축하지</text>
 <text x="676" y="199" font-size="12.5" fill="#F4F5F7" font-weight="600" text-anchor="middle" >않는다</text>
 <line x1="722" y1="186" x2="784" y2="186" stroke="#9AA3AF" stroke-width="2" marker-end="url(#a)"/>
 <path d="M794 140a8 8 0 0 1 8-8h52l28 28v72a8 8 0 0 1-8 8h-72a8 8 0 0 1-8-8z" fill="#2A2F37" stroke="#F4F5F7" stroke-width="1.8"/>
