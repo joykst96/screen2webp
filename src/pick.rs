@@ -58,6 +58,23 @@ struct Drag {
 
 const HINT_PICKED: &str = "끌어서 이동 · 가장자리로 크기 조절 · Enter 녹화";
 const GO_TEXT: &str = "● 녹화 (Enter)";
+/// 녹화 띠의 − · +로 고르는 프레임 수(1초에 화면을 최대 몇 번 볼지)
+const FPS_STEPS: [f64; 10] = [2.0, 4.0, 5.0, 8.0, 10.0, 12.0, 15.0, 20.0, 24.0, 30.0];
+
+/// 지금 값에서 한 칸 낮은(dir < 0) · 높은(dir > 0) 프레임 수. 끝이면 그대로.
+/// 지금 값이 칸에 없어도(--fps 7.5) 바로 옆 칸으로 간다
+fn step_fps(cur: f64, dir: i32) -> f64 {
+    let next = if dir > 0 { FPS_STEPS.iter().copied().find(|&v| v > cur + 1e-6) } else { FPS_STEPS.iter().rev().copied().find(|&v| v < cur - 1e-6) };
+    next.unwrap_or(cur)
+}
+
+fn fps_text(fps: f64) -> String {
+    if fps.fract() == 0.0 {
+        format!("초당 {fps:.0}프레임")
+    } else {
+        format!("초당 {fps}프레임")
+    }
+}
 
 struct State {
     mons: Vec<Monitor>,
@@ -87,7 +104,12 @@ struct State {
     // 녹화 띠의 크기와 그 안의 자리
     go_size: (i32, i32),
     go_rec: Rect,
+    go_minus: Rect,
+    go_fps: Rect,
+    go_plus: Rect,
     go_cancel: Rect,
+    /// 녹화 띠에서 고른 프레임 수
+    fps: f64,
     font: HFONT,
     small: HFONT,
     bold: HFONT,
@@ -261,6 +283,15 @@ impl State {
         unsafe { SetWindowPos(self.go, HWND_TOPMOST, x, y, bw, bh, SWP_NOACTIVATE | SWP_SHOWWINDOW) };
     }
 
+    /// 프레임 수를 한 칸 내리거나 올린다
+    fn nudge_fps(&mut self, dir: i32) {
+        let v = step_fps(self.fps, dir);
+        if v != self.fps {
+            self.fps = v;
+            unsafe { InvalidateRect(self.go, null(), 0) };
+        }
+    }
+
     /// 녹화 단추 · Enter: 고른 영역을 돌려주고 끝낸다
     fn start(&mut self) {
         if self.picked && self.drag.is_none() && self.sel.is_some() {
@@ -382,6 +413,9 @@ unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARA
         WM_RBUTTONUP => PostQuitMessage(0),
         WM_KEYDOWN if w as u16 == VK_ESCAPE => PostQuitMessage(0),
         WM_KEYDOWN if w as u16 == VK_RETURN => st.start(),
+        // + · − 글쇠: 프레임 수
+        WM_KEYDOWN if st.picked && [VK_OEM_PLUS, VK_ADD].contains(&(w as u16)) => st.nudge_fps(1),
+        WM_KEYDOWN if st.picked && [VK_OEM_MINUS, VK_SUBTRACT].contains(&(w as u16)) => st.nudge_fps(-1),
         // 화살표 글쇠: 한 픽셀씩 옮긴다(Shift = 10픽셀). Ctrl과 함께면 오른쪽 · 아래 가장자리를 움직여 크기를 고친다
         WM_KEYDOWN if (VK_LEFT..=VK_DOWN).contains(&(w as u16)) && st.picked && st.drag.is_none() => {
             let step: i32 = if GetKeyState(VK_SHIFT as i32) < 0 { 10 } else { 1 };
@@ -536,6 +570,13 @@ unsafe extern "system" fn go_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
             win::fill(hdc, &Rect::new(0, 0, st.go_size.0, st.go_size.1), BG);
             win::fill(hdc, &st.go_rec, win::RED);
             win::draw_text(hdc, st.bold, GO_TEXT, &st.go_rec, rgb(255, 255, 255), true);
+            // 프레임 수: 끝에 닿은 쪽 단추는 흐리게
+            for (r, text, dir) in [(st.go_minus, "−", -1), (st.go_plus, "+", 1)] {
+                win::fill(hdc, &r, GRAY);
+                let live = step_fps(st.fps, dir) != st.fps;
+                win::draw_text(hdc, st.bold, text, &r, if live { rgb(255, 255, 255) } else { rgb(0x80, 0x80, 0x80) }, true);
+            }
+            win::draw_text(hdc, st.font, &fps_text(st.fps), &st.go_fps, rgb(255, 255, 255), true);
             win::fill(hdc, &st.go_cancel, GRAY);
             win::draw_text(hdc, st.font, "취소", &st.go_cancel, rgb(255, 255, 255), true);
             EndPaint(hwnd, &ps);
@@ -544,6 +585,10 @@ unsafe extern "system" fn go_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
             let (x, y) = win::lparam_xy(l);
             if st.go_rec.contains(x, y) {
                 st.start();
+            } else if st.go_minus.contains(x, y) {
+                st.nudge_fps(-1);
+            } else if st.go_plus.contains(x, y) {
+                st.nudge_fps(1);
             } else if st.go_cancel.contains(x, y) {
                 PostQuitMessage(0);
             }
@@ -553,8 +598,9 @@ unsafe extern "system" fn go_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
     0
 }
 
-/// 영역을 고른다. last는 지난번에 고른 영역(있으면 "지난 영역" 단추가 생긴다). 취소하면 None
-pub fn pick(mons: &[Monitor], last: Option<Rect>) -> Option<Rect> {
+/// 영역과 프레임 수를 고른다. last는 지난번에 고른 영역(있으면 "지난 영역" 단추가 생긴다), fps는 처음 보여 줄 프레임 수.
+/// 취소하면 None
+pub fn pick(mons: &[Monitor], last: Option<Rect>, fps: f64) -> Option<(Rect, f64)> {
     let vs = geom::bounds(mons);
     let (cx, cy) = win::cursor_pos();
     // 띠는 마우스가 있는 모니터의 위쪽 가운데에 띄운다
@@ -612,18 +658,28 @@ pub fn pick(mons: &[Monitor], last: Option<Rect>) -> Option<Rect> {
             hint: Rect::new(0, 0, 0, 0),
             go_size: (0, 0),
             go_rec: Rect::new(0, 0, 0, 0),
+            go_minus: Rect::new(0, 0, 0, 0),
+            go_fps: Rect::new(0, 0, 0, 0),
+            go_plus: Rect::new(0, 0, 0, 0),
             go_cancel: Rect::new(0, 0, 0, 0),
+            fps,
             font: win::font(10.0, false, scale),
             small: win::font(9.0, false, scale),
             bold: win::font(10.0, true, scale),
         });
 
-        // 녹화 띠 안의 자리(정지 띠와 같은 치수)
+        // 녹화 띠 안의 자리(정지 띠와 같은 치수): 녹화 · − 초당 N프레임 + · 취소
         let (rw, rh) = win::text_size(screen, st.bold, GO_TEXT);
         let (cw, _) = win::text_size(screen, st.font, "취소");
+        // 프레임 수의 자리는 글자가 가장 길 때로 잡는다(바꿔도 단추가 움직이지 않게)
+        let fw = win::text_size(screen, st.font, &fps_text(30.0)).0.max(win::text_size(screen, st.font, &fps_text(fps)).0);
         let gh = rh + st.px(14.0);
-        st.go_rec = Rect::new(st.px(5.0), st.px(5.0), rw + st.px(22.0), gh - st.px(10.0));
-        st.go_cancel = Rect::new(st.go_rec.right() + st.px(6.0), st.px(5.0), cw + st.px(18.0), gh - st.px(10.0));
+        let (top, ih) = (st.px(5.0), gh - st.px(10.0));
+        st.go_rec = Rect::new(st.px(5.0), top, rw + st.px(22.0), ih);
+        st.go_minus = Rect::new(st.go_rec.right() + st.px(10.0), top, ih, ih);
+        st.go_fps = Rect::new(st.go_minus.right(), top, fw + st.px(12.0), ih);
+        st.go_plus = Rect::new(st.go_fps.right(), top, ih, ih);
+        st.go_cancel = Rect::new(st.go_plus.right() + st.px(10.0), top, cw + st.px(18.0), ih);
         st.go_size = (st.go_cancel.right() + st.px(5.0), gh);
 
         // 띠의 단추를 늘어놓는다
@@ -688,6 +744,26 @@ pub fn pick(mons: &[Monitor], last: Option<Rect>) -> Option<Rect> {
         let mut m: MSG = zeroed();
         while PeekMessageW(&mut m, null_mut(), 0, 0, PM_REMOVE) != 0 {}
         std::thread::sleep(std::time::Duration::from_millis(200));
-        st.result
+        st.result.map(|r| (r, st.fps))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fps_steps() {
+        assert_eq!(step_fps(8.0, 1), 10.0);
+        assert_eq!(step_fps(8.0, -1), 5.0);
+        assert_eq!(step_fps(30.0, 1), 30.0); // 끝에서는 그대로
+        assert_eq!(step_fps(2.0, -1), 2.0);
+        assert_eq!(step_fps(7.5, 1), 8.0); // 칸에 없는 값은 바로 옆 칸으로
+        assert_eq!(step_fps(7.5, -1), 5.0);
+        assert_eq!(step_fps(60.0, 1), 60.0);
+        assert_eq!(step_fps(60.0, -1), 30.0);
+        assert_eq!(step_fps(0.5, -1), 0.5);
+        assert_eq!(fps_text(8.0), "초당 8프레임");
+        assert_eq!(fps_text(7.5), "초당 7.5프레임");
     }
 }

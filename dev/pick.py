@@ -5,6 +5,7 @@
     uv run --no-project --with pillow dev/pick.py window 2500 500          # 그 점에 있는 창
     uv run --no-project --with pillow dev/pick.py screen 2500 500          # 그 점이 있는 모니터
     uv run --no-project --with pillow dev/pick.py last                     # 띠의 "지난 영역" 단추(~/.screen2webp.json의 영역)
+    uv run --no-project --with pillow dev/pick.py fps 2120 200 2520 500    # 고른 뒤 프레임 수를 15로 올리고, 움직이는 시험 창을 4초 녹화
     uv run --no-project --with pillow dev/pick.py esc                      # 취소
 
 **화면이 3~5초 어두워지고 그동안 덮개가 포커스를 가져간다.** 돌리기 전에 사용자에게 알린다.
@@ -12,6 +13,8 @@
 결과는 임시 폴더에 남는다: pick.webp, pick-frames\\, during.png(고르는 도중의 화면 전체), picked.png(고른 뒤 기다리는 화면).
 보낸 메시지는 창의 처리 함수로 바로 가므로 "실제 마우스가 그 자리를 눌렀을 때 덮개가 받는가"는 이 시험으로 알 수 없다
 (그건 dev/drive.py나 손으로 본다). Shift · Ctrl과 함께 누르는 화살표 글쇠도 볼 수 없다(글쇠 상태는 실제 자판을 따른다).
+fps는 `--fps 8`로 띄워 + 넷 · − 하나(8 → 10 → 12 → 15 → 20 → 15)를 누른다. 기대: 프레임 간격이 약 0.067초(8이면 0.125초),
+~/.screen2webp.json에 "fps": 15가 적힌다. 영역 안에 시험 창(dev/anim.py)이 6초쯤 뜬다.
 """
 import ctypes
 import subprocess
@@ -35,7 +38,8 @@ how, pts = sys.argv[1], [int(v) for v in sys.argv[2:6]]
 vx, vy = u.GetSystemMetrics(76), u.GetSystemMetrics(77)
 WM_KEYDOWN, WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP = 0x100, 0x200, 0x201, 0x202
 
-p = subprocess.Popen([str(EXE), str(OUT / "pick.webp"), "--seconds", "1.5", "--no-open", "--frames"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+extra = ["--seconds", "4", "--fps", "8"] if how == "fps" else ["--seconds", "1.5"]
+p = subprocess.Popen([str(EXE), str(OUT / "pick.webp"), *extra, "--no-open", "--frames"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
 ov = None
 for _ in range(40):
     time.sleep(0.1)
@@ -120,6 +124,16 @@ elif how == "last":
     u.PostMessageW(tool, WM_LBUTTONUP, 0, 20 << 16 | (rc.right - rc.left - 104))
     waiting()
     post(WM_KEYDOWN, 0x0D)  # Enter
+elif how == "fps":
+    x0, y0, x1, y1 = pts
+    drag(x0, y0, x1, y1)
+    for key in (0x6B, 0x6B, 0x6B, 0x6B, 0x6D):  # + 넷, − 하나
+        post(WM_KEYDOWN, key)
+    waiting()
+    # 영역 안에 움직이는 시험 창(띄운 지 1~4초에 네모가 움직인다). 덮개보다 위에 뜬다
+    anim = subprocess.Popen(["uv", "run", "--no-project", str(Path(__file__).resolve().parent / "anim.py"), "6", str(x0), str(y0)])
+    time.sleep(1.2)
+    post(WM_KEYDOWN, 0x0D)  # Enter
 else:
     shot()
     post(WM_KEYDOWN, 0x1B)  # Esc
@@ -130,4 +144,10 @@ except subprocess.TimeoutExpired:
     p.kill()
     out = "시간 초과"
 print(out)
+if how == "fps":
+    anim.kill()
+    ts = sorted(float(f.stem.split("-")[1]) for f in (OUT / "pick-frames").glob("*.png"))
+    gaps = sorted(round(b - a, 2) for a, b in zip(ts, ts[1:]))
+    print(f"프레임 {len(ts)}장 · 가장 짧은 간격 {gaps[0] if gaps else None}초 · 가운데 간격 {gaps[len(gaps) // 2] if gaps else None}초")
+    print("지난 영역 파일:", (Path.home() / ".screen2webp.json").read_text(encoding="utf-8"))
 print("종료 코드:", p.returncode, "· 결과 폴더:", OUT)

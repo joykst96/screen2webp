@@ -18,7 +18,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::Arc;
 
-use clap::Parser;
+use clap::{CommandFactory, FromArgMatches, Parser};
 
 use geom::Rect;
 
@@ -117,8 +117,20 @@ fn load_last() -> Option<Rect> {
     parse_region(inner)
 }
 
-fn save_last(r: &Rect) {
-    let _ = std::fs::write(state_path(), format!("{{\"region\": [{}, {}, {}, {}]}}", r.x, r.y, r.w, r.h));
+/// 지난번에 고르는 화면에서 고른 프레임 수(Rust판만 적는다 — 파이썬판은 region만 읽고 쓴다)
+fn load_fps() -> Option<f64> {
+    parse_fps(&std::fs::read_to_string(state_path()).ok()?)
+}
+
+fn parse_fps(s: &str) -> Option<f64> {
+    let body = s.split_once("\"fps\"")?.1.split_once(':')?.1;
+    let v: f64 = body.split([',', '}']).next()?.trim().parse().ok()?;
+    (v > 0.0 && v <= 60.0).then_some(v)
+}
+
+fn save_last(r: &Rect, fps: Option<f64>) {
+    let fps = fps.map_or(String::new(), |f| format!(", \"fps\": {f}"));
+    let _ = std::fs::write(state_path(), format!("{{\"region\": [{}, {}, {}, {}]{fps}}}", r.x, r.y, r.w, r.h));
 }
 
 fn parse_region(s: &str) -> Option<Rect> {
@@ -126,7 +138,8 @@ fn parse_region(s: &str) -> Option<Rect> {
     (v.len() == 4).then(|| Rect::new(v[0], v[1], v[2], v[3]))
 }
 
-fn run(a: Args) -> Result<(), String> {
+/// fps_given: --fps를 명령줄에 직접 주었는가(주었으면 고르는 화면이 지난번 값 대신 그 값에서 시작한다)
+fn run(a: Args, fps_given: bool) -> Result<(), String> {
     if !(a.fps > 0.0) {
         return Err("--fps는 0보다 커야 합니다.".into());
     }
@@ -146,13 +159,20 @@ fn run(a: Args) -> Result<(), String> {
     }
 
     let mons = win::monitors();
+    // 프레임 수: 고르는 화면에서는 거기서 고른 값(다음에 띄울 때를 위해 적어 둔다),
+    // --region · --last는 명령줄의 값만 쓴다(적어 둔 값에 따라 스크립트의 결과가 달라지면 안 된다)
+    let (mut fps, mut picked_fps) = (a.fps, load_fps());
     let asked = if let Some(s) = &a.region {
         parse_region(s).ok_or("--region은 X,Y,W,H 네 숫자입니다(예: 100,100,920,600).")?
     } else if a.last {
         load_last().ok_or("지난번에 고른 영역이 없습니다. --last 없이 한 번 고르세요.")?
     } else {
-        match pick::pick(&mons, load_last().and_then(|r| geom::clip_region(&r, &mons))) {
-            Some(r) => r,
+        let first = if fps_given { a.fps } else { picked_fps.unwrap_or(a.fps) };
+        match pick::pick(&mons, load_last().and_then(|r| geom::clip_region(&r, &mons)), first) {
+            Some((r, f)) => {
+                (fps, picked_fps) = (f, Some(f));
+                r
+            }
             None => {
                 say("취소했습니다.");
                 return Ok(());
@@ -168,12 +188,12 @@ fn run(a: Args) -> Result<(), String> {
         let rgb = capture::grab_once(region)?;
         return image::save_buffer(p, &rgb, region.w as u32, region.h as u32, image::ExtendedColorType::Rgb8).map_err(|e| e.to_string());
     }
-    save_last(&region);
+    save_last(&region, picked_fps);
 
     let opts = encode::Options { dump: a.frames.then(|| out.with_file_name(format!("{}-frames", out.file_stem().unwrap_or_default().to_string_lossy()))), ..opts };
     // 그려 넣는 커서의 크기는 영역이 있는 모니터의 배율을 따른다
     let scale = geom::home_monitor(&region, &mons).map_or(1.0, |m| m.scale);
-    let cap = capture::Options { region, fps: a.fps, cursor: !a.no_cursor, clicks: !a.no_clicks, scale };
+    let cap = capture::Options { region, fps, cursor: !a.no_cursor, clicks: !a.no_clicks, scale };
     say(&format!("영역 {}x{} (왼쪽 위 {},{}) · 정지 {}", region.w, region.h, region.x, region.y, a.key.to_uppercase()));
 
     let (info, missed) = if a.no_ui {
@@ -219,8 +239,12 @@ fn main() {
             win::message_box(msg);
         }
     };
-    let args = match Args::try_parse() {
-        Ok(a) => a,
+    let parsed = Args::command().try_get_matches().and_then(|m| {
+        let fps_given = m.value_source("fps") == Some(clap::parser::ValueSource::CommandLine);
+        Args::from_arg_matches(&m).map(|a| (a, fps_given))
+    });
+    let (args, fps_given) = match parsed {
+        Ok(v) => v,
         Err(e) => {
             let help = !e.use_stderr();
             if help && console {
@@ -231,7 +255,7 @@ fn main() {
             std::process::exit(if help { 0 } else { 2 });
         }
     };
-    let code = match std::panic::catch_unwind(|| run(args)) {
+    let code = match std::panic::catch_unwind(|| run(args, fps_given)) {
         Ok(Ok(())) => 0,
         Ok(Err(msg)) => {
             fail(&msg);
