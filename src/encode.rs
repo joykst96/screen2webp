@@ -668,7 +668,7 @@ mod tests {
         let rec = fake(200, 120, 30);
         let p = std::env::temp_dir().join(format!("screen2webp-test-{}-cancel.webp", std::process::id()));
         let err = save(&rec, &p, &opts(4, 0), &AtomicUsize::new(0), &AtomicBool::new(true)).err();
-        assert_eq!(err.as_deref(), Some("취소했습니다."));
+        assert_eq!(err.as_deref(), Some("취소되었습니다."));
         assert!(!p.exists());
     }
 }

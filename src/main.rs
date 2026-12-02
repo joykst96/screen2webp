@@ -378,7 +378,7 @@ mod tests {
     fn help_follows_language() {
         let help = |l| lang::with(l, || command().render_help().to_string());
         let ko = help(lang::Lang::Ko);
-        assert!(ko.contains("쓰는 법: screen2webp [OPTIONS] [OUT]") && ko.contains("\n저장할 곳:\n  [OUT]  저장할 파일") && ko.contains("--seconds <초> ") && ko.contains("\n예:\n"), "{ko}");
+        assert!(ko.contains("사용법: screen2webp [OPTIONS] [OUT]") && ko.contains("\n저장 경로:\n  [OUT]  저장할 파일") && ko.contains("--seconds <초> ") && ko.contains("\n예:\n"), "{ko}");
         let en = help(lang::Lang::En);
         assert!(en.contains("Usage: screen2webp [OPTIONS] [OUT]") && en.contains("\nOutput:\n  [OUT]  File") && en.contains("--seconds <SEC> ") && en.contains("\nExamples:\n"), "{en}");
         // 영어 안내에는 한글이 없다. 숨긴 옵션의 값 이름도(오류 문구에 나온다)

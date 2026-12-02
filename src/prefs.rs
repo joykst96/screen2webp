@@ -912,19 +912,20 @@ mod tests {
     }
 
     /// 창 안쪽의 크기와 누르는 것의 자리(배율 100%) — 창에 메시지를 보내 시험할 때 기대는 값이다.
-    /// 배치를 일부러 바꿀 때만 고쳐 쓴다(2026-12-02에 카드 디자인으로 바꾸며 다시 못 박았다 — 그 전은 619x342)
+    /// 배치를 일부러 바꿀 때만 고쳐 쓴다(2026-12-02에 카드 디자인으로 바꾸며 다시 못 박았다 — 그 전은 619x342.
+    /// 2026-12-03에 한국어 설명을 다듬어 폴더 줄이 짧아지면서 812x614 → 799x614)
     #[test]
     fn window_layout() {
         let (st, size) = laid_out();
-        // 창틀(16x39)까지 828x653
-        assert_eq!(size, (812, 614));
+        // 창틀(16x39)까지 815x653
+        assert_eq!(size, (799, 614));
         let at = |hit: Hit| center(&st, hit).unwrap();
-        assert_eq!((at(Hit::Folder(true)), at(Hit::Reset(true)), at(Hit::Folder(false)), at(Hit::Reset(false))), ((660, 56), (734, 56), (660, 120), (734, 120)));
-        assert_eq!((at(Hit::Open(true)), at(Hit::Open(false)), at(Hit::Tray)), ((595, 184), (717, 184), (742, 248)));
-        assert_eq!((at(Hit::Key(true)), at(Hit::Clear(true)), at(Hit::Key(false)), at(Hit::Clear(false))), ((602, 312), (734, 312), (602, 376), (734, 376)));
-        assert_eq!(THEMES.map(at), [(592, 440), (656, 440), (727, 440)]);
-        assert_eq!(LANGS.map(at), [(572, 504), (643, 504), (724, 504)]);
-        assert_eq!((at(Hit::Save), at(Hit::Cancel)), ((676, 575), (758, 575)));
+        assert_eq!((at(Hit::Folder(true)), at(Hit::Reset(true)), at(Hit::Folder(false)), at(Hit::Reset(false))), ((647, 56), (721, 56), (647, 120), (721, 120)));
+        assert_eq!((at(Hit::Open(true)), at(Hit::Open(false)), at(Hit::Tray)), ((582, 184), (704, 184), (729, 248)));
+        assert_eq!((at(Hit::Key(true)), at(Hit::Clear(true)), at(Hit::Key(false)), at(Hit::Clear(false))), ((589, 312), (721, 312), (589, 376), (721, 376)));
+        assert_eq!(THEMES.map(at), [(579, 440), (643, 440), (714, 440)]);
+        assert_eq!(LANGS.map(at), [(559, 504), (630, 504), (711, 504)]);
+        assert_eq!((at(Hit::Save), at(Hit::Cancel)), ((663, 575), (745, 575)));
         // 토글 스위치는 52x30, 누르는 자리의 오른쪽 끝이다
         let tray = st.hits.iter().find(|(_, h)| *h == Hit::Tray).unwrap().0;
         assert_eq!((st.toggle(&tray), tray.w, tray.h), (tray, 52, 30));
@@ -934,11 +935,11 @@ mod tests {
         let labels: Vec<&str> = st.labels.iter().map(|(_, t)| *t).collect();
         assert_eq!(labels, ["이미지 저장 폴더", "동영상 저장 폴더", "끝나면 폴더 열기", "백그라운드에 상주 (트레이 아이콘 · 단축키)", "이미지 단축키", "동영상 단축키", "테마", "언어"]);
         let descs: Vec<&str> = st.descs.iter().map(|(_, t)| *t).collect();
-        assert_eq!(descs, ["무손실 webp 한 장 · img-날짜-시각.webp", "움직이는 webp · rec-날짜-시각.webp", "저장한 파일을 탐색기에서 표시", "단축키는 상주 중에만 동작", "이미지 고르는 화면 표시", "동영상 고르는 화면 표시 · 녹화 정지는 F9", "이 창의 색 · 자동은 Windows의 앱 모드", "저장한 뒤 새로 띄우는 것부터 적용"]);
+        assert_eq!(descs, ["무손실 WebP · img-날짜-시각.webp", "애니메이션 WebP · rec-날짜-시각.webp", "저장한 파일을 탐색기에서 표시", "단축키는 상주 중에만 동작", "이미지 영역 선택 화면 열기", "동영상 영역 선택 화면 열기 · 녹화 정지는 F9", "이 창의 색 · 자동은 Windows 앱 모드를 따름", "저장 후 새로 여는 창부터 적용"]);
         assert_eq!(THEMES.map(caption), ["자동", "밝게", "어둡게"]);
         assert_eq!(LANGS.map(caption), ["자동", "한국어", "English"]);
-        assert_eq!(accept(0, 0x52), Err("글자 · 숫자는 Ctrl이나 Alt와 함께 누르세요."));
-        assert_eq!(problem(&Settings { key_video: "f9".into(), ..Settings::default() }).as_deref(), Some("F9는 녹화를 멈추는 단축키입니다. 다른 키로 정하세요."));
+        assert_eq!(accept(0, 0x52), Err("글자와 숫자는 Ctrl이나 Alt와 함께 눌러야 합니다."));
+        assert_eq!(problem(&Settings { key_video: "f9".into(), ..Settings::default() }).as_deref(), Some("F9는 녹화 정지 키라서 쓸 수 없습니다. 다른 키를 고르세요."));
         // 영어일 때의 크기(가장 긴 줄이 달라 너비가 다르다) — 창틀까지 845x653
         let en = lang::with(Lang::En, || {
             let (en, size) = laid_out();

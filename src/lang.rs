@@ -2,7 +2,8 @@
 //!
 //! 한 문구의 두 언어를 한자리에 나란히 적는다(`fixed!` · `formed!` · `ARGS`) — 한쪽을 빠뜨리면 컴파일되지 않고,
 //! 영어 쪽에 한글이 남았거나 끼워 넣는 값의 자리가 서로 다르면 시험이 잡는다.
-//! 한국어 쪽은 언어를 나누기 전의 글자 그대로다(바이트까지). 한국어 문구를 고치면 영어 쪽도 같이 고친다.
+//! 한국어 쪽은 2026-12-03에 다듬었다: 메시지 · 오류 · 도움말은 합니다체, 화면의 짧은 라벨은 명사형.
+//! 찍다 · 묶다 · 일꾼이 아니라 캡처 · 인코딩 · 워커라고 쓴다. 한국어 문구를 고치면 영어 쪽도 같이 본다.
 //!
 //! 언어는 프로그램이 시작할 때 한 번 정한다: 환경 변수 `SCREEN2WEBP_LANG`(ko · en) → 설정 파일의 `"lang"`(auto · ko · en)
 //! → Windows의 표시 언어(한국어면 한국어, 아니면 영어). 상주 프로그램이 띄우는 것도 같은 환경 변수 · 같은 설정 파일을 본다.
@@ -112,21 +113,21 @@ macro_rules! formed {
 
 fixed! {
     // ── 명령줄 안내(main.rs)
-    about = "화면의 한 영역을 작은 움직이는 webp로 녹화한다. 이미지 한 장(무손실)도 찍는다.", "Record a region of the screen as a small animated webp. Also captures a single lossless image.";
+    about = "화면의 원하는 영역을 작은 애니메이션 WebP로 녹화합니다. 무손실 이미지 한 장도 캡처할 수 있습니다.", "Record a region of the screen as a small animated webp. Also captures a single lossless image.";
     /// clap의 안내 틀. {about} · {usage} · {all-args}는 clap이 채운다
     help_template = "\
 {about}
 
-쓰는 법: {usage}
+사용법: {usage}
 
 {all-args}
 
 예:
-  screen2webp                                   동영상 · 이미지를 고르고 영역을 고른다(녹화는 F9로 정지)
-  screen2webp --last                            지난번에 고른 영역 그대로
-  screen2webp --region 100,100,920,600 --seconds 8   화면 조작 없이 8초
-  screen2webp --image --last                    지난 영역을 이미지 한 장으로(무손실, 클립보드에도 복사)
-  screen2webp --settings                        환경설정(저장할 폴더 · 백그라운드 상주 · 단축키)", "\
+  screen2webp                                   동영상이나 이미지를 고른 뒤 영역 선택(녹화는 F9로 정지)
+  screen2webp --last                            지난번에 선택한 영역으로 바로 녹화
+  screen2webp --region 100,100,920,600 --seconds 8   영역 선택 없이 8초 녹화
+  screen2webp --image --last                    지난 영역을 이미지로 캡처(무손실, 클립보드에도 복사)
+  screen2webp --settings                        환경설정 창(저장 폴더 · 백그라운드 상주 · 단축키)", "\
 {about}
 
 Usage: {usage}
@@ -139,22 +140,22 @@ Examples:
   screen2webp --region 100,100,920,600 --seconds 8   8 seconds, nothing to click
   screen2webp --image --last                    the last region as one image (lossless, also copied to the clipboard)
   screen2webp --settings                        settings (save folders · background tray · shortcuts)";
-    heading_out = "저장할 곳", "Output";
+    heading_out = "저장 경로", "Output";
     heading_options = "옵션", "Options";
 
     // ── 흐름(main.rs)
     err_fps = "--fps는 0보다 커야 합니다.", "--fps must be greater than 0.";
     err_region_arg = "--region은 X,Y,W,H 네 숫자입니다(예: 100,100,920,600).", "--region takes four numbers, X,Y,W,H (e.g. 100,100,920,600).";
-    err_no_last = "지난번에 고른 영역이 없습니다. --last 없이 한 번 고르세요.", "No saved region yet. Run once without --last to pick one.";
-    cancelled = "취소했습니다.", "Cancelled.";
+    err_no_last = "저장된 영역이 없습니다. --last 없이 실행해 영역을 한 번 선택하세요.", "No saved region yet. Run once without --last to pick one.";
+    cancelled = "취소되었습니다.", "Cancelled.";
     /// "영역이 화면 밖입니다" 뒤에 붙는 말(--last일 때)
-    off_screen_last = " 모니터 구성이 바뀌었으면 --last 없이 다시 고르세요.", " If the monitor layout changed, pick again without --last.";
-    cropped = "화면 밖으로 나간 부분은 잘라 냈습니다.", "The part outside the screen was cropped.";
+    off_screen_last = " 모니터 구성이 바뀌었다면 --last 없이 다시 선택하세요.", " If the monitor layout changed, pick again without --last.";
+    cropped = "화면 밖으로 벗어난 부분은 잘라 냈습니다.", "The part outside the screen was cropped.";
     /// 이미지 요약 줄의 끝에 붙는 말
     copied = " · 클립보드에 복사", " · copied to clipboard";
     clipboard_failed = "클립보드에 복사하지 못했습니다(다른 프로그램이 클립보드를 쓰고 있을 수 있습니다).", "Could not copy to the clipboard (another program may be using it).";
     err_no_ui = "--no-ui에는 --seconds가 있어야 합니다.", "--no-ui requires --seconds.";
-    err_panic = "예기치 못한 오류로 멈췄습니다.", "Stopped by an unexpected error.";
+    err_panic = "예기치 않은 오류로 중단되었습니다.", "Stopped by an unexpected error.";
 
     // ── 여러 곳에서 쓰는 낱말
     video = "동영상", "Video";
@@ -164,8 +165,8 @@ Examples:
     // ── 녹화 중의 정지 띠(ui.rs)
     recording = "● 녹화 중", "● Recording";
     stop = "■ 정지", "■ Stop";
-    err_capture_died = "찍는 도중에 멈췄습니다.", "Capture stopped unexpectedly.";
-    err_encode_died = "묶는 도중에 멈췄습니다.", "Encoding stopped unexpectedly.";
+    err_capture_died = "캡처 중에 중단되었습니다.", "Capture stopped unexpectedly.";
+    err_encode_died = "인코딩 중에 중단되었습니다.", "Encoding stopped unexpectedly.";
 
     // ── 고르는 화면(pick.rs): 위쪽 띠의 단추와 안내 글자, 녹화 띠
     mode_rect = "사각형", "Rectangle";
@@ -192,14 +193,14 @@ Examples:
     theme = "테마", "Theme";
     language = "언어", "Language";
     // 줄마다 제목 아래에 작게 적는 설명
-    image_folder_note = "무손실 webp 한 장 · img-날짜-시각.webp", "One lossless webp · img-DATE-TIME.webp";
-    video_folder_note = "움직이는 webp · rec-날짜-시각.webp", "Animated webp · rec-DATE-TIME.webp";
+    image_folder_note = "무손실 WebP · img-날짜-시각.webp", "One lossless webp · img-DATE-TIME.webp";
+    video_folder_note = "애니메이션 WebP · rec-날짜-시각.webp", "Animated webp · rec-DATE-TIME.webp";
     open_after_note = "저장한 파일을 탐색기에서 표시", "Show the saved file in Explorer";
     tray_note = "단축키는 상주 중에만 동작", "Shortcuts work only while in the background";
-    image_key_note = "이미지 고르는 화면 표시", "Opens the picker for an image";
-    video_key_note = "동영상 고르는 화면 표시 · 녹화 정지는 F9", "Opens the picker for a video · F9 stops a recording";
-    theme_note = "이 창의 색 · 자동은 Windows의 앱 모드", "Colors of this window · Auto follows Windows";
-    language_note = "저장한 뒤 새로 띄우는 것부터 적용", "Applies to what you open after saving";
+    image_key_note = "이미지 영역 선택 화면 열기", "Opens the picker for an image";
+    video_key_note = "동영상 영역 선택 화면 열기 · 녹화 정지는 F9", "Opens the picker for a video · F9 stops a recording";
+    theme_note = "이 창의 색 · 자동은 Windows 앱 모드를 따름", "Colors of this window · Auto follows Windows";
+    language_note = "저장 후 새로 여는 창부터 적용", "Applies to what you open after saving";
     // 테마 · 언어의 칸
     auto = "자동", "Auto";
     theme_light = "밝게", "Light";
@@ -208,14 +209,14 @@ Examples:
     default_folder = "기본값", "Default";
     clear = "지우기", "Clear";
     save = "저장", "Save";
-    press_key = "쓸 키 입력…", "Press a key…";
+    press_key = "키를 누르세요…", "Press a key…";
     no_key = "없음", "None";
-    err_key_unusable = "쓸 수 없는 키입니다. 글자 · 숫자 · F1~F24 가운데서 고르세요.", "That key cannot be used. Pick a letter, a digit or F1–F24.";
-    err_key_alone = "글자 · 숫자는 Ctrl이나 Alt와 함께 누르세요.", "Press letters and digits together with Ctrl or Alt.";
-    err_key_f9 = "F9는 녹화를 멈추는 단축키입니다. 다른 키로 정하세요.", "F9 is the shortcut that stops a recording. Choose another key.";
+    err_key_unusable = "사용할 수 없는 키입니다. 글자, 숫자, F1~F24 중에서 고르세요.", "That key cannot be used. Pick a letter, a digit or F1–F24.";
+    err_key_alone = "글자와 숫자는 Ctrl이나 Alt와 함께 눌러야 합니다.", "Press letters and digits together with Ctrl or Alt.";
+    err_key_f9 = "F9는 녹화 정지 키라서 쓸 수 없습니다. 다른 키를 고르세요.", "F9 is the shortcut that stops a recording. Choose another key.";
     err_keys_same = "두 단축키가 같습니다.", "The two shortcuts are the same.";
     err_no_monitor = "모니터를 찾지 못했습니다.", "No monitor found.";
-    err_prefs_window = "환경설정 창을 띄우지 못했습니다.", "Could not open the settings window.";
+    err_prefs_window = "환경설정 창을 열지 못했습니다.", "Could not open the settings window.";
     settings_saved = "설정을 저장했습니다.", "Settings saved.";
 
     // ── 백그라운드 상주(tray.rs): 메뉴와 알림
@@ -224,30 +225,30 @@ Examples:
     menu_prefs = "환경설정", "Settings";
     menu_quit = "종료", "Quit";
     key_taken_title = "단축키를 쓸 수 없음", "Shortcut unavailable";
-    tray_started = "screen2webp 상주 중", "screen2webp is running";
-    tray_click = "트레이 아이콘을 눌러 시작", "Click the tray icon to start";
-    capture_failed = "찍지 못했습니다.", "Capture failed.";
-    tray_already = "이미 상주 중입니다.", "Already running in the background.";
-    err_tray_window = "상주할 창을 만들지 못했습니다.", "Could not create the background window.";
+    tray_started = "screen2webp 실행 중", "screen2webp is running";
+    tray_click = "트레이 아이콘을 클릭해 시작", "Click the tray icon to start";
+    capture_failed = "캡처하지 못했습니다.", "Capture failed.";
+    tray_already = "이미 백그라운드에서 실행 중입니다.", "Already running in the background.";
+    err_tray_window = "백그라운드 창을 만들지 못했습니다.", "Could not create the background window.";
 
     // ── 찍기(capture.rs)
-    err_grab_setup = "화면을 읽을 준비를 하지 못했습니다.", "Could not get ready to read the screen.";
-    err_grab = "화면을 읽지 못했습니다.", "Could not read the screen.";
+    err_grab_setup = "화면 캡처를 준비하지 못했습니다.", "Could not get ready to read the screen.";
+    err_grab = "화면을 캡처하지 못했습니다.", "Could not read the screen.";
 
     // ── 묶기(encode.rs)
-    err_webp_encoder = "webp 인코더를 준비하지 못했습니다.", "Could not set up the webp encoder.";
-    err_webp_config = "webp 설정을 준비하지 못했습니다.", "Could not set up the webp settings.";
-    err_webp_quality = "webp 설정 값이 맞지 않습니다(화질은 0~100).", "Invalid webp settings (quality must be 0–100).";
-    err_webp_invalid = "webp 설정 값이 맞지 않습니다.", "Invalid webp settings.";
-    err_webp_picture = "webp 그림을 준비하지 못했습니다.", "Could not set up the webp picture.";
-    err_frame_size = "프레임의 크기가 맞지 않습니다.", "The frame has the wrong size.";
-    err_no_frames_unread = "찍힌 프레임이 없습니다(화면을 읽지 못했습니다).", "No frames were captured (the screen could not be read).";
-    err_no_frames = "찍힌 프레임이 없습니다.", "No frames were captured.";
-    err_worker_gone = "묶는 일꾼이 멈췄습니다.", "An encoding worker stopped.";
-    err_frames_left = "묶이지 않은 프레임이 있습니다.", "Some frames were not encoded.";
-    err_mux = "webp를 이어 붙일 준비를 하지 못했습니다.", "Could not get ready to join the webp parts.";
-    err_join = "따로 묶은 것들을 이어 붙이지 못했습니다.", "Could not join the encoded parts.";
-    err_image_size = "이미지의 크기가 맞지 않습니다.", "The image has the wrong size.";
+    err_webp_encoder = "WebP 인코더를 준비하지 못했습니다.", "Could not set up the webp encoder.";
+    err_webp_config = "WebP 설정을 준비하지 못했습니다.", "Could not set up the webp settings.";
+    err_webp_quality = "WebP 설정 값이 올바르지 않습니다(화질은 0~100).", "Invalid webp settings (quality must be 0–100).";
+    err_webp_invalid = "WebP 설정 값이 올바르지 않습니다.", "Invalid webp settings.";
+    err_webp_picture = "WebP 이미지 버퍼를 준비하지 못했습니다.", "Could not set up the webp picture.";
+    err_frame_size = "프레임 크기가 맞지 않습니다.", "The frame has the wrong size.";
+    err_no_frames_unread = "캡처된 프레임이 없습니다(화면을 캡처하지 못했습니다).", "No frames were captured (the screen could not be read).";
+    err_no_frames = "캡처된 프레임이 없습니다.", "No frames were captured.";
+    err_worker_gone = "인코딩 워커가 중단되었습니다.", "An encoding worker stopped.";
+    err_frames_left = "인코딩되지 않은 프레임이 있습니다.", "Some frames were not encoded.";
+    err_mux = "WebP 파일을 합칠 준비를 하지 못했습니다.", "Could not get ready to join the webp parts.";
+    err_join = "따로 인코딩한 청크를 합치지 못했습니다.", "Could not join the encoded parts.";
+    err_image_size = "이미지 크기가 맞지 않습니다.", "The image has the wrong size.";
 }
 
 formed! {
@@ -258,20 +259,20 @@ formed! {
     err_off_screen(w: i32, h: i32, x: i32, y: i32, tail: &str) = "영역 {w}x{h} (왼쪽 위 {x},{y})이 화면 밖입니다.{tail}", "Region {w}x{h} (top-left {x},{y}) is off the screen.{tail}";
     /// tail은 덧붙이는 말(copied, 못 넣었으면 빈 글자)
     image_summary(w: u32, h: u32, kb: u64, tail: &str) = "이미지 · {w}x{h} · {kb}KB{tail}", "Image · {w}x{h} · {kb}KB{tail}";
-    missed(n: usize) = "화면을 못 찍은 순간이 있었습니다({n}번). 그 앞뒤로 찍힌 것만 담았습니다.", "The screen could not be captured at some moments ({n}×). Only what was captured around them is included.";
-    encoded_in(secs: f64) = "묶는 데 {secs:.2}초", "Encoded in {secs:.2}s";
+    missed(n: usize) = "화면을 캡처하지 못한 순간이 {n}번 있었습니다. 그 앞뒤로 캡처한 화면만 담았습니다.", "The screen could not be captured at some moments ({n}×). Only what was captured around them is included.";
+    encoded_in(secs: f64) = "인코딩 시간 {secs:.2}초", "Encoded in {secs:.2}s";
 
     // ── 단축키 글자 읽기(ui.rs)
-    err_unknown_key(key: &str) = "모르는 키: {key} (예: F9, ctrl+alt+r)", "Unknown key: {key} (e.g. F9, ctrl+alt+r)";
-    err_missing_key(text: &str) = "키가 없습니다: {text}", "No key in: {text}";
+    err_unknown_key(key: &str) = "알 수 없는 키: {key} (예: F9, ctrl+alt+r)", "Unknown key: {key} (e.g. F9, ctrl+alt+r)";
+    err_missing_key(text: &str) = "키가 지정되지 않았습니다: {text}", "No key in: {text}";
 
     // ── 녹화 중의 정지 띠(ui.rs)
     stop_with(key: &str) = "■ 정지 ({key})", "■ Stop ({key})";
-    encoding(done: usize, n: usize) = "묶는 중…  {done}/{n}", "Encoding…  {done}/{n}";
-    err_cannot_stop(key: &str) = "단축키 {key}를 다른 프로그램이 쓰고 있고, 영역이 화면을 다 덮어 정지 버튼을 띄울 자리도 없습니다. --key로 다른 단축키를 주거나 영역을 줄이세요.", "The shortcut {key} is in use by another program, and the region covers the whole screen, so there is no room for the Stop button either. Give another shortcut with --key or make the region smaller.";
-    no_room_key(key: &str) = "정지 버튼을 띄울 자리가 없습니다. {key}로 멈추세요.", "No room for the Stop button. Press {key} to stop.";
-    no_room_timed(key: &str, seconds: f64) = "정지 버튼을 띄울 자리가 없고 단축키 {key}도 쓸 수 없습니다. {seconds}초 뒤에 멈춥니다.", "No room for the Stop button, and the shortcut {key} cannot be used. Stopping after {seconds}s.";
-    key_taken(key: &str) = "단축키 {key}를 다른 프로그램이 쓰고 있습니다. 정지 버튼으로 멈추세요.", "The shortcut {key} is in use by another program. Use the Stop button.";
+    encoding(done: usize, n: usize) = "인코딩 중…  {done}/{n}", "Encoding…  {done}/{n}";
+    err_cannot_stop(key: &str) = "다른 프로그램이 단축키 {key}를 쓰고 있고, 영역이 화면 전체를 덮어 정지 버튼을 표시할 공간도 없습니다. --key로 다른 단축키를 지정하거나 영역을 줄이세요.", "The shortcut {key} is in use by another program, and the region covers the whole screen, so there is no room for the Stop button either. Give another shortcut with --key or make the region smaller.";
+    no_room_key(key: &str) = "정지 버튼을 표시할 공간이 없습니다. {key}로 멈추세요.", "No room for the Stop button. Press {key} to stop.";
+    no_room_timed(key: &str, seconds: f64) = "정지 버튼을 표시할 공간이 없고 단축키 {key}도 쓸 수 없습니다. {seconds}초 뒤에 멈춥니다.", "No room for the Stop button, and the shortcut {key} cannot be used. Stopping after {seconds}s.";
+    key_taken(key: &str) = "다른 프로그램이 단축키 {key}를 쓰고 있습니다. 정지 버튼으로 멈추세요.", "The shortcut {key} is in use by another program. Use the Stop button.";
 
     // ── 고르는 화면의 녹화 띠(pick.rs): 프레임 수
     fps_whole(fps: f64) = "초당 {fps:.0}프레임", "{fps:.0} fps";
@@ -281,23 +282,23 @@ formed! {
     err_save_settings(path: impl Display, e: impl Display) = "설정을 저장하지 못했습니다. {path}: {e}", "Could not save the settings. {path}: {e}";
 
     // ── 백그라운드 상주(tray.rs): 알림
-    keys_taken(keys: &str) = "{keys}: 다른 프로그램이 쓰고 있습니다. 환경설정에서 다른 키로 바꾸세요.", "{keys}: in use by another program. Choose another key in Settings.";
+    keys_taken(keys: &str) = "{keys}: 다른 프로그램이 이미 쓰고 있습니다. 환경설정에서 다른 키로 바꾸세요.", "{keys}: in use by another program. Choose another key in Settings.";
     err_launch(e: impl Display) = "실행하지 못했습니다: {e}", "Could not start: {e}";
 
     // ── 찍기(capture.rs)
-    err_unpack(i: usize, e: impl Display) = "프레임 {i}을 풀지 못했습니다: {e}", "Could not unpack frame {i}: {e}";
+    err_unpack(i: usize, e: impl Display) = "프레임 {i}의 압축을 풀지 못했습니다: {e}", "Could not unpack frame {i}: {e}";
     err_unpacked_size(i: usize) = "프레임 {i}의 크기가 맞지 않습니다.", "Frame {i} has the wrong size.";
 
     // ── 묶기(encode.rs)
-    err_webp_new(w: u32, h: u32) = "webp 인코더를 만들지 못했습니다({w}x{h}).", "Could not create the webp encoder ({w}x{h}).";
-    err_add_frame(e: impl Display) = "프레임을 넣지 못했습니다: {e}", "Could not add a frame: {e}";
-    err_assemble(e: impl Display) = "webp로 묶지 못했습니다: {e}", "Could not put the webp together: {e}";
-    err_part_read(k: usize) = "따로 묶은 것({k}번째)을 읽지 못했습니다.", "Could not read encoded part {k}.";
-    err_part_frame(k: usize) = "따로 묶은 것({k}번째)에서 프레임을 꺼내지 못했습니다.", "Could not take a frame out of encoded part {k}.";
-    err_part_move(k: usize) = "따로 묶은 것({k}번째)의 프레임을 옮기지 못했습니다.", "Could not move a frame of encoded part {k}.";
-    err_image_encode(code: impl Debug) = "이미지를 webp로 누르지 못했습니다({code:?}).", "Could not encode the image as webp ({code:?}).";
+    err_webp_new(w: u32, h: u32) = "WebP 인코더를 만들지 못했습니다({w}x{h}).", "Could not create the webp encoder ({w}x{h}).";
+    err_add_frame(e: impl Display) = "프레임을 추가하지 못했습니다: {e}", "Could not add a frame: {e}";
+    err_assemble(e: impl Display) = "WebP 파일을 만들지 못했습니다: {e}", "Could not put the webp together: {e}";
+    err_part_read(k: usize) = "{k}번째 청크를 읽지 못했습니다.", "Could not read encoded part {k}.";
+    err_part_frame(k: usize) = "{k}번째 청크에서 프레임을 꺼내지 못했습니다.", "Could not take a frame out of encoded part {k}.";
+    err_part_move(k: usize) = "{k}번째 청크의 프레임을 옮기지 못했습니다.", "Could not move a frame of encoded part {k}.";
+    err_image_encode(code: impl Debug) = "이미지를 WebP로 인코딩하지 못했습니다({code:?}).", "Could not encode the image as webp ({code:?}).";
     err_no_pngs(dir: impl Display) = "{dir}: 프레임 PNG가 없습니다.", "{dir}: no frame PNGs found.";
-    err_png_size(path: impl Display) = "{path}: 크기가 다릅니다.", "{path}: the size differs.";
+    err_png_size(path: impl Display) = "{path}: 다른 프레임과 크기가 다릅니다.", "{path}: the size differs.";
 }
 
 /// 언어의 이름: 환경설정 창의 언어 줄에 그 언어의 글자로 적는다(어느 언어로 보고 있든 같다)
@@ -340,29 +341,29 @@ pub type ArgText = (&'static str, [&'static str; 2], [&'static str; 2]);
 
 /// 명령줄 옵션의 안내. main.rs의 Args에 있는 옵션과 하나씩 맞아야 한다(시험이 본다)
 pub const ARGS: &[ArgText] = &[
-    ("out", ["", ""], ["저장할 파일(.webp, 이미지는 .png도)이나 폴더. 기본: 사진\\screen2webp\\rec-날짜-시각.webp(이미지는 img-)", "File (.webp, or .png for an image) or folder to save to. Default: Pictures\\screen2webp\\rec-DATE-TIME.webp (img- for an image)"]),
-    ("image", ["", ""], ["녹화하지 않고 이미지 한 장을 찍는다(무손실, 줄이지 않는다). 저장하면서 클립보드에도 복사한다", "Capture one image instead of recording (lossless, never scaled down). It is saved and also copied to the clipboard"]),
-    ("region", ["X,Y,W,H", "X,Y,W,H"], ["X,Y,W,H (화면 픽셀). 주면 영역을 고르는 화면을 건너뛴다", "X,Y,W,H (screen pixels). Skips the screen for picking a region"]),
-    ("last", ["", ""], ["지난번에 고른 영역을 그대로 쓴다", "Use the last region again"]),
-    ("seconds", ["초", "SEC"], ["이 시간이 지나면 저절로 멈춘다(0 = 직접 멈출 때까지)", "Stop by itself after this long (0 = until you stop it)"]),
-    ("key", ["키", "KEY"], ["정지 단축키 (예: ctrl+alt+r)", "Shortcut that stops the recording (e.g. ctrl+alt+r)"]),
-    ("fps", ["N", "N"], ["1초에 최대 몇 번 화면을 볼지. 바뀐 순간만 남으므로 올려도 가만히 있는 화면의 용량은 늘지 않는다", "How many times a second to look at the screen, at most. Only changes are kept, so raising it does not make a still screen any bigger"]),
-    ("max_width", ["N", "N"], ["가로가 이보다 넓으면 줄여서 저장 (0 = 줄이지 않음)", "Scale down when wider than this (0 = never)"]),
+    ("out", ["", ""], ["저장할 파일(.webp, 이미지는 .png도 가능)이나 폴더. 기본값: 사진\\screen2webp\\rec-날짜-시각.webp(이미지는 img-)", "File (.webp, or .png for an image) or folder to save to. Default: Pictures\\screen2webp\\rec-DATE-TIME.webp (img- for an image)"]),
+    ("image", ["", ""], ["녹화 대신 이미지 한 장을 캡처합니다(무손실, 크기를 줄이지 않음). 저장과 함께 클립보드에도 복사합니다", "Capture one image instead of recording (lossless, never scaled down). It is saved and also copied to the clipboard"]),
+    ("region", ["X,Y,W,H", "X,Y,W,H"], ["X,Y,W,H (화면 픽셀). 지정하면 영역 선택 화면을 건너뜁니다", "X,Y,W,H (screen pixels). Skips the screen for picking a region"]),
+    ("last", ["", ""], ["지난번에 선택한 영역을 그대로 씁니다", "Use the last region again"]),
+    ("seconds", ["초", "SEC"], ["이 시간이 지나면 자동으로 멈춥니다(0 = 직접 멈출 때까지)", "Stop by itself after this long (0 = until you stop it)"]),
+    ("key", ["키", "KEY"], ["녹화 정지 단축키 (예: ctrl+alt+r)", "Shortcut that stops the recording (e.g. ctrl+alt+r)"]),
+    ("fps", ["N", "N"], ["1초에 화면을 확인하는 최대 횟수. 바뀐 순간만 저장하므로 높여도 멈춰 있는 화면의 용량은 늘지 않습니다", "How many times a second to look at the screen, at most. Only changes are kept, so raising it does not make a still screen any bigger"]),
+    ("max_width", ["N", "N"], ["가로가 이보다 넓으면 줄여서 저장합니다(0 = 줄이지 않음)", "Scale down when wider than this (0 = never)"]),
     ("quality", ["N", "N"], ["화질 0~100", "Quality, 0–100"]),
-    ("lead", ["초", "SEC"], ["첫 화면을 보여 주는 시간의 상한, 초", "Longest time to show the first frame, in seconds"]),
-    ("tail", ["초", "SEC"], ["마지막 화면에서 멈춰 있는 시간, 초", "Time to hold the last frame, in seconds"]),
-    ("max_still", ["초", "SEC"], ["가만히 있는 구간을 이 시간으로 줄인다, 초 (0 = 실제 시간 그대로)", "Shorten still stretches to this long, in seconds (0 = keep the real time)"]),
-    ("no_cursor", ["", ""], ["마우스 커서를 그리지 않는다", "Do not draw the mouse cursor"]),
-    ("no_clicks", ["", ""], ["누르는 동안의 빨간 고리를 그리지 않는다", "Do not draw the red ring while the button is held"]),
-    ("frames", ["", ""], ["프레임을 PNG로도 남긴다(확인용, <파일 이름>-frames 폴더)", "Also keep the frames as PNG (for checking, in a <file name>-frames folder)"]),
-    ("no_ui", ["", ""], ["테두리와 정지 버튼을 띄우지 않는다(--region과 --seconds가 있어야 한다)", "Do not show the border and the Stop button (needs --region and --seconds)"]),
-    ("no_open", ["", ""], ["끝난 뒤 탐색기로 파일을 보여 주지 않는다(환경설정에서 열기로 해 두었어도)", "Do not show the file in Explorer afterwards (even if Settings says to open the folder)"]),
-    ("settings", ["", ""], ["환경설정 창을 띄운다(저장할 폴더 · 백그라운드 상주 · 단축키)", "Open the settings window (save folders · background tray · shortcuts)"]),
-    ("tray", ["", ""], ["백그라운드에 상주한다(트레이 아이콘 · 환경설정에서 정한 단축키)", "Stay in the background (tray icon · the shortcuts chosen in Settings)"]),
-    ("help", ["", ""], ["이 안내를 보여 준다", "Show this help"]),
-    ("encode_frames", ["폴더", "DIR"], ["(시험용) 프레임 PNG 폴더를 다시 묶는다 — Pillow로 묶은 것과 결과를 견줄 때", "(for testing) Encode a folder of frame PNGs again — to compare with what Pillow makes"]),
-    ("jobs", ["N", "N"], ["(시험용) 묶는 일꾼 수(0 = 코어 수만큼, 1 = 한 줄로 — Pillow와 같은 파일이 나온다)", "(for testing) Number of encoding workers (0 = one per core, 1 = one pass — the same file as Pillow)"]),
-    ("grab_png", ["파일", "FILE"], ["(시험용) --region을 한 번 찍어 PNG로 남긴다", "(for testing) Capture --region once and keep it as PNG"]),
+    ("lead", ["초", "SEC"], ["첫 화면을 보여 주는 최대 시간(초)", "Longest time to show the first frame, in seconds"]),
+    ("tail", ["초", "SEC"], ["마지막 화면을 유지하는 시간(초)", "Time to hold the last frame, in seconds"]),
+    ("max_still", ["초", "SEC"], ["멈춰 있는 구간을 최대 이 시간(초)으로 줄입니다(0 = 실제 시간 그대로)", "Shorten still stretches to this long, in seconds (0 = keep the real time)"]),
+    ("no_cursor", ["", ""], ["마우스 커서를 그리지 않습니다", "Do not draw the mouse cursor"]),
+    ("no_clicks", ["", ""], ["마우스 버튼을 누르는 동안의 빨간 원을 그리지 않습니다", "Do not draw the red ring while the button is held"]),
+    ("frames", ["", ""], ["프레임을 PNG로도 저장합니다(확인용, <파일 이름>-frames 폴더)", "Also keep the frames as PNG (for checking, in a <file name>-frames folder)"]),
+    ("no_ui", ["", ""], ["테두리와 정지 버튼을 표시하지 않습니다(--region과 --seconds가 필요합니다)", "Do not show the border and the Stop button (needs --region and --seconds)"]),
+    ("no_open", ["", ""], ["끝난 뒤 탐색기에서 파일을 보여 주지 않습니다(환경설정에서 켜 두었더라도)", "Do not show the file in Explorer afterwards (even if Settings says to open the folder)"]),
+    ("settings", ["", ""], ["환경설정 창을 엽니다(저장 폴더 · 백그라운드 상주 · 단축키)", "Open the settings window (save folders · background tray · shortcuts)"]),
+    ("tray", ["", ""], ["백그라운드에 상주합니다(트레이 아이콘 · 환경설정에서 정한 단축키)", "Stay in the background (tray icon · the shortcuts chosen in Settings)"]),
+    ("help", ["", ""], ["이 도움말을 표시합니다", "Show this help"]),
+    ("encode_frames", ["폴더", "DIR"], ["(시험용) 프레임 PNG 폴더를 다시 인코딩합니다 — Pillow 결과와 비교할 때", "(for testing) Encode a folder of frame PNGs again — to compare with what Pillow makes"]),
+    ("jobs", ["N", "N"], ["(시험용) 인코딩 워커 수(0 = 코어 수만큼, 1 = 단일 스레드 — Pillow와 같은 파일)", "(for testing) Number of encoding workers (0 = one per core, 1 = one pass — the same file as Pillow)"]),
+    ("grab_png", ["파일", "FILE"], ["(시험용) --region 영역을 한 번 캡처해 PNG로 저장합니다", "(for testing) Capture --region once and keep it as PNG"]),
 ];
 
 /// 두 언어 가운데 지금 언어의 것
@@ -414,7 +415,7 @@ mod tests {
     fn follows_forced_language() {
         // 시험은 늘 한국어에서 시작하고, with 안에서만 바뀐다
         assert_eq!(get(), Lang::Ko);
-        assert_eq!(cancelled(), "취소했습니다.");
+        assert_eq!(cancelled(), "취소되었습니다.");
         assert_eq!(with(Lang::En, cancelled), "Cancelled.");
         assert_eq!(with(Lang::En, || of(["가", "a"])), "a");
         assert_eq!(of(["가", "a"]), "가");
@@ -448,17 +449,17 @@ mod tests {
 
     #[test]
     fn output_lines() {
-        // 터미널 출력의 모양. 한국어는 언어를 나누기 전 그대로다
+        // 터미널 출력의 모양
         assert_eq!(region(400, 300, 2120, 200), "영역 400x300 (왼쪽 위 2120,200)");
         assert_eq!(region_stop(400, 300, 0, 0, "F9"), "영역 400x300 (왼쪽 위 0,0) · 정지 F9");
         assert_eq!(image_summary(400, 300, 16, copied()), "이미지 · 400x300 · 16KB · 클립보드에 복사");
         assert_eq!(image_summary(400, 300, 16, ""), "이미지 · 400x300 · 16KB");
         assert_eq!(video_summary(5.46, 24, 400, 300, 5), "5.5초 · 24프레임 · 400x300 · 5KB");
-        assert_eq!(err_off_screen(10, 10, 99999, 99999, off_screen_last()), "영역 10x10 (왼쪽 위 99999,99999)이 화면 밖입니다. 모니터 구성이 바뀌었으면 --last 없이 다시 고르세요.");
+        assert_eq!(err_off_screen(10, 10, 99999, 99999, off_screen_last()), "영역 10x10 (왼쪽 위 99999,99999)이 화면 밖입니다. 모니터 구성이 바뀌었다면 --last 없이 다시 선택하세요.");
         assert_eq!(rec_label(3.3, 7), "● 녹화 중   3.3초 · 7프레임");
         assert_eq!(rec_widest(), "● 녹화 중  9999.9초 · 99999프레임");
-        assert_eq!(encoding(0, 85), "묶는 중…  0/85");
-        assert_eq!(no_room_timed("F9", 5.5), "정지 버튼을 띄울 자리가 없고 단축키 F9도 쓸 수 없습니다. 5.5초 뒤에 멈춥니다.");
+        assert_eq!(encoding(0, 85), "인코딩 중…  0/85");
+        assert_eq!(no_room_timed("F9", 5.5), "정지 버튼을 표시할 공간이 없고 단축키 F9도 쓸 수 없습니다. 5.5초 뒤에 멈춥니다.");
         with(Lang::En, || {
             assert_eq!(region(400, 300, 2120, 200), "Region 400x300 (top-left 2120,200)");
             assert_eq!(region_stop(400, 300, 0, 0, "F9"), "Region 400x300 (top-left 0,0) · F9 to stop");
