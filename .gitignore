@@ -1,5 +1,4 @@
-__pycache__/
 *.webp
 *-frames/
-.venv/
 target/
+CLAUDE.md
