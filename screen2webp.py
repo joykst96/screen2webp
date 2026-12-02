@@ -1,0 +1,389 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["pillow>=10"]
+# ///
+"""screen2webp — 화면의 한 영역을 작은 움직이는 webp로 녹화한다 (Windows).
+
+    uv run screen2webp.py                      # 영역을 끌어서 고르고 녹화, F9로 정지
+    uv run screen2webp.py --last               # 지난번에 고른 영역 그대로
+    uv run screen2webp.py --region 100,100,920,600 --seconds 8   # 화면 조작 없이 8초
+
+용량이 작게 나오는 까닭
+  1. 화면이 바뀐 순간에만 프레임을 남긴다. 그대로인 동안은 앞 프레임의 길이만 늘어난다.
+  2. 프레임마다 찍은 시각을 적어 두고 그 간격을 프레임 길이로 쓴다(프레임 속도가 고정이 아니다).
+  3. 같은 자리를 픽셀 그대로 찍기 때문에 배경이 완전히 같아서, webp가 바뀐 부분만 저장한다.
+  4. 묶을 때 용량 최소화(minimize_size)로 프레임 사이의 차이만 남긴다.
+그래서 가만히 있는 화면을 길게 찍어도 용량이 거의 늘지 않고, 화면 전체가 바뀌는 장면(스크롤, 큰 그림 교체)에서만 용량이 는다.
+"""
+from __future__ import annotations
+
+import argparse
+import ctypes
+import json
+import subprocess
+import sys
+import threading
+import time
+import zlib
+from ctypes import wintypes
+from datetime import datetime
+from pathlib import Path
+
+from PIL import Image, ImageDraw, ImageGrab
+
+if sys.platform != "win32":
+    raise SystemExit("Windows 전용입니다.")
+
+user32 = ctypes.windll.user32
+kernel32 = ctypes.windll.kernel32
+try:
+    ctypes.windll.shcore.SetProcessDpiAwareness(2)  # 화면 좌표 = 실제 픽셀
+except Exception:
+    user32.SetProcessDPIAware()
+
+STATE = Path.home() / ".screen2webp.json"
+RED = "#e25041"
+ARROW = [(0, 0), (0, 17), (5, 12.5), (8.2, 19.5), (11, 18.2), (7.8, 11.3), (14.5, 11.3)]  # 화살표 커서(왼쪽 위 끝이 가리키는 점)
+
+
+def virtual_screen():
+    g = user32.GetSystemMetrics
+    return g(76), g(77), g(78), g(79)  # x, y, w, h (모니터 전부를 감싼 사각형)
+
+
+def cursor_pos():
+    pt = wintypes.POINT()
+    user32.GetCursorPos(ctypes.byref(pt))
+    return pt.x, pt.y
+
+
+def dpi_scale():
+    try:
+        return user32.GetDpiForSystem() / 96
+    except Exception:
+        return 1.0
+
+
+# ───────── 단축키 ─────────
+_VK = {"esc": 0x1B, "space": 0x20, "enter": 0x0D, "pause": 0x13, "scrolllock": 0x91, "printscreen": 0x2C}
+_MOD = {"alt": 1, "ctrl": 2, "shift": 4, "win": 8}
+
+
+def parse_key(text):
+    mods, vk = 0, None
+    for part in text.lower().replace(" ", "").split("+"):
+        if part in _MOD:
+            mods |= _MOD[part]
+        elif part in _VK:
+            vk = _VK[part]
+        elif part.startswith("f") and part[1:].isdigit() and 1 <= int(part[1:]) <= 24:
+            vk = 0x70 + int(part[1:]) - 1
+        elif len(part) == 1 and part.isalnum():
+            vk = ord(part.upper())
+        else:
+            raise SystemExit(f"모르는 키: {part} (예: F9, ctrl+alt+r)")
+    if vk is None:
+        raise SystemExit(f"키가 없습니다: {text}")
+    return mods, vk
+
+
+class Hotkey:
+    """전역 단축키. 누르면 on()을 부른다. 누른 키는 다른 프로그램으로 넘어가지 않는다."""
+
+    def __init__(self, text, on):
+        self.mods, self.vk = parse_key(text)
+        self.on, self.ok, self.tid = on, None, None
+        self.ready = threading.Event()
+        threading.Thread(target=self._run, daemon=True).start()
+        self.ready.wait(2)
+
+    def _run(self):
+        self.tid = kernel32.GetCurrentThreadId()
+        self.ok = bool(user32.RegisterHotKey(None, 1, self.mods | 0x4000, self.vk))  # MOD_NOREPEAT
+        self.ready.set()
+        if not self.ok:
+            return
+        msg = wintypes.MSG()
+        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            if msg.message == 0x0312:  # WM_HOTKEY
+                self.on()
+        user32.UnregisterHotKey(None, 1)
+
+    def close(self):
+        if self.tid:
+            user32.PostThreadMessageW(self.tid, 0x0012, 0, 0)  # WM_QUIT
+
+
+# ───────── 녹화 ─────────
+class Recorder:
+    def __init__(self, region, fps=8.0, cursor=True, clicks=True):
+        self.x, self.y, self.w, self.h = region
+        self.gap = 1.0 / fps
+        self.cursor, self.clicks = cursor, clicks
+        self.scale = dpi_scale()
+        self.frames = []  # [zlib으로 누른 RGB 바이트, 찍은 시각]
+        self.stop = threading.Event()
+        self.t0 = self.t_end = None
+        self.error = None
+
+    def _grab(self):
+        im = ImageGrab.grab(bbox=(self.x, self.y, self.x + self.w, self.y + self.h), all_screens=True, include_layered_windows=True).convert("RGB")
+        if self.cursor:
+            cx, cy = cursor_pos()
+            px, py = cx - self.x, cy - self.y
+            if -20 <= px < self.w + 4 and -20 <= py < self.h + 4:
+                d = ImageDraw.Draw(im)
+                s = self.scale
+                if self.clicks and user32.GetAsyncKeyState(0x01) & 0x8000:  # 왼쪽 버튼을 누르고 있는 동안 고리
+                    r = 13 * s
+                    d.ellipse((px - r, py - r, px + r, py + r), outline=RED, width=max(2, round(2.5 * s)))
+                d.polygon([(px + ax * s, py + ay * s) for ax, ay in ARROW], fill="white", outline="black")
+        return im
+
+    def run(self):
+        """stop이 켜질 때까지 찍는다. 앞 프레임과 픽셀이 전부 같으면 남기지 않는다."""
+        try:
+            last = None
+            self.t0 = time.perf_counter()
+            while not self.stop.is_set():
+                t = time.perf_counter()
+                raw = self._grab().tobytes()
+                if raw != last:
+                    self.frames.append((zlib.compress(raw, 1), t - self.t0))
+                    last = raw
+                self.stop.wait(max(0.0, self.gap - (time.perf_counter() - t)))
+            self.t_end = time.perf_counter() - self.t0
+        except Exception as e:  # 화면 잠금 등
+            self.error = e
+            self.t_end = time.perf_counter() - (self.t0 or time.perf_counter())
+
+    def save(self, out, quality=78, max_width=920, lead=0.8, tail=2.5, max_still=0.0, fast=False, dump=None):
+        if not self.frames:
+            raise RuntimeError("찍힌 프레임이 없습니다.")
+        ts = [t for _, t in self.frames]
+        durs = [b - a for a, b in zip(ts, ts[1:])] + [max(0.0, self.t_end - ts[-1])]
+        if max_still > 0:
+            durs = [min(d, max_still) for d in durs]
+        if len(durs) > 1:
+            durs[0] = min(durs[0], lead)  # 시작하기 전에 가만히 있던 시간은 줄인다
+        durs[-1] = tail  # 마지막 화면은 잠깐 멈춰 보여 준다
+        ms = [max(20, round(d * 1000)) for d in durs]
+        ims = [Image.frombytes("RGB", (self.w, self.h), zlib.decompress(b)) for b, _ in self.frames]
+        if dump:
+            dump.mkdir(parents=True, exist_ok=True)
+            for i, (im, t) in enumerate(zip(ims, ts)):
+                im.save(dump / f"{i:04d}-{t:07.2f}.png")
+        if max_width and self.w > max_width:
+            h = round(self.h * max_width / self.w)
+            ims = [im.resize((max_width, h), Image.LANCZOS) for im in ims]
+        out.parent.mkdir(parents=True, exist_ok=True)
+        ims[0].save(out, save_all=True, append_images=ims[1:], duration=ms, loop=0, quality=quality, method=4 if fast else 6, minimize_size=not fast)
+        return {"path": str(out), "seconds": round(sum(ms) / 1000, 1), "frames": len(ims), "size": list(ims[0].size), "kb": round(out.stat().st_size / 1024)}
+
+
+# ───────── 화면 ─────────
+def pick_region(tk):
+    """화면을 어둡게 덮고 끌어서 영역을 고른다. Esc = 취소. (x, y, w, h) 또는 None"""
+    vx, vy, vw, vh = virtual_screen()
+    root = tk.Tk()
+    root.overrideredirect(True)
+    root.geometry(f"{vw}x{vh}+{vx}+{vy}")
+    root.attributes("-topmost", True)
+    root.attributes("-alpha", 0.32)
+    root.configure(bg="black")
+    cv = tk.Canvas(root, bg="black", highlightthickness=0, cursor="crosshair")
+    cv.pack(fill="both", expand=True)
+    cx, cy = cursor_pos()
+    tip = cv.create_text(min(max(cx - vx, 260), vw - 260), min(max(cy - vy - 40, 30), vh - 30), fill="white", font=("Malgun Gothic", 16, "bold"), text="녹화할 영역을 끌어서 고르세요 · Esc 취소")
+    st = {"a": None, "rect": None, "out": None}
+
+    def down(e):
+        st["a"] = (e.x, e.y)
+        cv.delete(tip)
+        st["rect"] = cv.create_rectangle(e.x, e.y, e.x, e.y, outline=RED, width=3, fill="#666666")
+        st["label"] = cv.create_text(e.x, e.y, fill="white", anchor="sw", font=("Malgun Gothic", 12, "bold"), text="")
+
+    def move(e):
+        if st["a"]:
+            ax, ay = st["a"]
+            cv.coords(st["rect"], ax, ay, e.x, e.y)
+            cv.coords(st["label"], min(ax, e.x) + 4, min(ay, e.y) - 4)
+            cv.itemconfigure(st["label"], text=f"{abs(e.x - ax)} x {abs(e.y - ay)}")
+
+    def up(e):
+        if st["a"]:
+            ax, ay = st["a"]
+            x0, y0, x1, y1 = min(ax, e.x), min(ay, e.y), max(ax, e.x), max(ay, e.y)
+            if x1 - x0 >= 16 and y1 - y0 >= 16:
+                st["out"] = (x0 + vx, y0 + vy, x1 - x0, y1 - y0)
+            root.destroy()
+
+    cv.bind("<ButtonPress-1>", down)
+    cv.bind("<B1-Motion>", move)
+    cv.bind("<ButtonRelease-1>", up)
+    root.bind("<Escape>", lambda e: root.destroy())
+    root.focus_force()
+    root.mainloop()
+    return st["out"]
+
+
+def record_with_ui(tk, rec, key, seconds, save):
+    """녹화하는 동안 영역 둘레에 빨간 테두리와, 영역 밖에 정지 버튼이 든 작은 띠를 띄운다(둘 다 영역 밖이라 찍히지 않는다)."""
+    vx, vy, vw, vh = virtual_screen()
+    x, y, w, h = rec.x, rec.y, rec.w, rec.h
+    root = tk.Tk()
+    root.withdraw()
+    T = 3
+    for gx, gy, gw, gh in ((x - T, y - T, w + 2 * T, T), (x - T, y + h, w + 2 * T, T), (x - T, y, T, h), (x + w, y, T, h)):
+        b = tk.Toplevel(root)
+        b.overrideredirect(True)
+        b.attributes("-topmost", True)
+        b.configure(bg=RED)
+        b.geometry(f"{gw}x{gh}+{gx}+{gy}")
+    bar = tk.Toplevel(root)
+    bar.overrideredirect(True)
+    bar.attributes("-topmost", True)
+    bar.configure(bg="#202124")
+    info = tk.Label(bar, text="● 녹화 중", fg="white", bg="#202124", font=("Malgun Gothic", 10, "bold"), padx=10, pady=6)
+    info.pack(side="left")
+    result = {"cancel": False, "info": None, "error": None}
+    hk = Hotkey(key, rec.stop.set)
+
+    def cancel():
+        result["cancel"] = True
+        rec.stop.set()
+
+    tk.Button(bar, text=f"■ 정지 ({key.upper()})" if hk.ok else "■ 정지", command=rec.stop.set, bg=RED, fg="white", relief="flat", font=("Malgun Gothic", 10, "bold"), padx=10).pack(side="left", padx=(0, 6), pady=5)
+    tk.Button(bar, text="취소", command=cancel, bg="#3c4043", fg="white", relief="flat", font=("Malgun Gothic", 10), padx=8).pack(side="left", padx=(0, 8), pady=5)
+    bar.update_idletasks()
+    bw, bh = bar.winfo_reqwidth(), bar.winfo_reqheight()
+    below, above = y + h + T + 6, y - T - 6 - bh
+    if below + bh <= vy + vh:
+        by = below
+    elif above >= vy:
+        by = above
+    else:
+        by = None  # 영역이 화면을 위아래로 꽉 채웠다 — 띠를 띄울 자리가 없다(찍히면 안 된다)
+    if by is None:
+        bar.withdraw()
+        print(f"정지 버튼을 띄울 자리가 없습니다. {key.upper()}로 멈추세요.", flush=True)
+    else:
+        bar.geometry(f"+{max(vx, min(x + w - bw, vx + vw - bw))}+{by}")
+    if not hk.ok:
+        print(f"단축키 {key.upper()}를 다른 프로그램이 쓰고 있습니다. 정지 버튼으로 멈추세요.", flush=True)
+
+    th = threading.Thread(target=rec.run, daemon=True)
+    root.after(250, th.start)  # 테두리가 그려진 뒤에 시작
+    phase = {"v": "rec"}
+
+    def tick():
+        if phase["v"] == "rec":
+            el = time.perf_counter() - rec.t0 if rec.t0 else 0
+            info.configure(text=f"● 녹화 중  {el:4.1f}초 · {len(rec.frames)}프레임")
+            if seconds and el >= seconds:
+                rec.stop.set()
+            if rec.stop.is_set() and rec.t_end is not None:
+                if result["cancel"] or rec.error:
+                    result["error"] = rec.error
+                    root.destroy()
+                    return
+                phase["v"] = "save"
+                info.configure(text=f"묶는 중…  {len(rec.frames)}프레임")
+                for c in bar.winfo_children()[1:]:
+                    c.destroy()
+
+                def work():
+                    try:
+                        result["info"] = save()
+                    except Exception as e:
+                        result["error"] = e
+                    phase["v"] = "done"
+
+                threading.Thread(target=work, daemon=True).start()
+        elif phase["v"] == "done":
+            root.destroy()
+            return
+        root.after(100, tick)
+
+    root.after(300, tick)
+    root.mainloop()
+    hk.close()
+    return result
+
+
+def main():
+    ap = argparse.ArgumentParser(description="화면의 한 영역을 작은 움직이는 webp로 녹화한다.")
+    ap.add_argument("out", nargs="?", help="저장할 파일(.webp)이나 폴더. 기본: 사진\\screen2webp\\rec-날짜-시각.webp")
+    ap.add_argument("--region", help="X,Y,W,H (화면 픽셀). 주면 영역을 고르는 화면을 건너뛴다")
+    ap.add_argument("--last", action="store_true", help="지난번에 고른 영역을 그대로 쓴다")
+    ap.add_argument("--seconds", type=float, default=0, help="이 시간이 지나면 저절로 멈춘다(0 = 직접 멈출 때까지)")
+    ap.add_argument("--key", default="F9", help="정지 단축키 (기본 F9. 예: ctrl+alt+r)")
+    ap.add_argument("--fps", type=float, default=8, help="1초에 최대 몇 번 화면을 볼지 (기본 8). 바뀐 순간만 남으므로 올려도 가만히 있는 화면의 용량은 늘지 않는다")
+    ap.add_argument("--max-width", type=int, default=920, help="가로가 이보다 넓으면 줄여서 저장 (기본 920, 0 = 줄이지 않음)")
+    ap.add_argument("--quality", type=int, default=78, help="화질 0~100 (기본 78)")
+    ap.add_argument("--lead", type=float, default=0.8, help="첫 화면을 보여 주는 시간의 상한, 초 (기본 0.8)")
+    ap.add_argument("--tail", type=float, default=2.5, help="마지막 화면에서 멈춰 있는 시간, 초 (기본 2.5)")
+    ap.add_argument("--max-still", type=float, default=0, help="가만히 있는 구간을 이 시간으로 줄인다, 초 (기본 0 = 실제 시간 그대로)")
+    ap.add_argument("--no-cursor", action="store_true", help="마우스 커서를 그리지 않는다")
+    ap.add_argument("--no-clicks", action="store_true", help="누르는 동안의 빨간 고리를 그리지 않는다")
+    ap.add_argument("--fast", action="store_true", help="빨리 묶는다(용량은 조금 커진다)")
+    ap.add_argument("--frames", action="store_true", help="프레임을 PNG로도 남긴다(확인용, <파일 이름>-frames 폴더)")
+    ap.add_argument("--no-ui", action="store_true", help="테두리와 정지 버튼을 띄우지 않는다(--region과 --seconds가 있어야 한다)")
+    ap.add_argument("--no-open", action="store_true", help="끝난 뒤 탐색기로 파일을 보여 주지 않는다")
+    a = ap.parse_args()
+
+    import tkinter as tk
+
+    if a.region:
+        region = tuple(int(v) for v in a.region.split(","))
+        if len(region) != 4:
+            raise SystemExit("--region은 X,Y,W,H 네 숫자입니다.")
+    elif a.last:
+        try:
+            region = tuple(json.loads(STATE.read_text(encoding="utf-8"))["region"])
+        except Exception:
+            raise SystemExit("지난번에 고른 영역이 없습니다. --last 없이 한 번 고르세요.")
+    else:
+        region = pick_region(tk)
+        if not region:
+            print("취소했습니다.")
+            return
+        time.sleep(0.2)  # 덮개가 화면에서 사라질 때까지
+    STATE.write_text(json.dumps({"region": region}), encoding="utf-8")
+
+    out = Path(a.out) if a.out else Path.home() / "Pictures" / "screen2webp"
+    if out.suffix.lower() != ".webp":
+        out = out / f"rec-{datetime.now():%Y%m%d-%H%M%S}.webp"
+    rec = Recorder(region, fps=a.fps, cursor=not a.no_cursor, clicks=not a.no_clicks)
+    save = lambda: rec.save(out, quality=a.quality, max_width=a.max_width, lead=a.lead, tail=a.tail, max_still=a.max_still, fast=a.fast, dump=out.with_name(out.stem + "-frames") if a.frames else None)
+    print(f"영역 {region[2]}x{region[3]} (왼쪽 위 {region[0]},{region[1]}) · 정지 {a.key.upper()}", flush=True)
+
+    if a.no_ui:
+        if not a.seconds:
+            raise SystemExit("--no-ui에는 --seconds가 있어야 합니다.")
+        threading.Timer(a.seconds, rec.stop.set).start()
+        rec.run()
+        if rec.error:
+            raise SystemExit(f"녹화 실패: {rec.error}")
+        info = save()
+    else:
+        r = record_with_ui(tk, rec, a.key, a.seconds, save)
+        if r["error"]:
+            raise SystemExit(f"실패: {r['error']}")
+        if r["cancel"]:
+            print("취소했습니다.")
+            return
+        info = r["info"]
+    print(f"{info['path']}\n{info['seconds']}초 · {info['frames']}프레임 · {info['size'][0]}x{info['size'][1]} · {info['kb']}KB", flush=True)
+    if not a.no_open:
+        subprocess.Popen(["explorer", "/select,", info["path"]])
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except SystemExit as e:
+        # 창 없이 띄웠으면(바로가기 · screen2webp.cmd) 터미널이 없어 오류가 안 보인다 — 창으로 알린다
+        if isinstance(e.code, str) and (sys.stderr is None or not sys.stderr.isatty()):
+            user32.MessageBoxW(None, e.code, "screen2webp", 0x10)
+        raise
