@@ -1,9 +1,9 @@
-//! 영역 고르기. Windows 캡처 도구(Win+Shift+S)처럼 화면을 어둡게 덮고, 위쪽 가운데의 띠에서 방식을 고른다:
-//! 사각형(끌어서) · 창(눌러서) · 전체 화면(모니터를 눌러서). 고른 부분만 밝게 뚫려 보인다.
+//! 영역 고르기. Windows 캡처 도구(Win+Shift+S)처럼 화면을 어둡게 덮고, 위쪽 가운데의 띠에서 먼저 무엇을 찍을지
+//! (동영상 · 이미지), 그리고 방식을 고른다: 사각형(끌어서) · 창(눌러서) · 전체 화면(모니터를 눌러서). 고른 부분만 밝게 뚫려 보인다.
 //!
-//! 고른다고 바로 녹화하지 않는다. 고른 영역에 손잡이가 생기고 옆에 녹화 띠가 뜬다 — 안쪽을 끌어 옮기고
-//! 가장자리 · 모서리를 끌어 크기를 고친 뒤, 녹화 단추(나 Enter)를 눌러야 영역이 정해진다. 녹화 띠의 이미지 단추(나 Space)를
-//! 누르면 녹화 대신 이미지 한 장을 찍는다.
+//! 동영상은 고른다고 바로 녹화하지 않는다. 고른 영역에 손잡이가 생기고 옆에 녹화 띠가 뜬다 — 안쪽을 끌어 옮기고
+//! 가장자리 · 모서리를 끌어 크기를 고친 뒤, 녹화 단추(나 Enter)를 눌러야 영역이 정해진다.
+//! 이미지는 고치는 단계가 없다. 고르는 대로 덮개가 닫히고 그 영역을 한 장 찍는다.
 //!
 //! 덮개는 픽셀마다 투명도가 있는 창이다. 어두운 곳은 검정 40%, 고른 곳은 거의 투명(알파 1 — 0이면 그 자리의
 //! 마우스 입력이 아래 창으로 빠져나간다). 화면을 멈춰 세우지 않으므로 고르는 동안에도 아래 화면은 움직인다.
@@ -34,8 +34,16 @@ enum Mode {
     Screen,
 }
 
+/// 무엇을 찍을지. 위쪽 띠의 맨 왼쪽에서 영역보다 먼저 고른다
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Video,
+    Image,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Act {
+    Kind(Kind),
     Mode(Mode),
     Last,
     Close,
@@ -57,12 +65,20 @@ struct Drag {
     orig: Rect,
 }
 
-const HINT_PICKED: &str = "끌어서 이동 · 가장자리로 크기 조절 · Enter 녹화 · Space 이미지";
-const HINT_IMAGE: &str = "끌어서 이동 · 가장자리로 크기 조절 · Enter 이미지";
 const GO_TEXT: &str = "● 녹화 (Enter)";
-const IMG_TEXT: &str = "▣ 이미지 (Space)";
-/// --image로 띄웠을 때: 녹화 단추 없이 이미지 단추만 있고 Enter가 이미지다
-const IMG_ONLY_TEXT: &str = "▣ 이미지 (Enter)";
+
+/// 위쪽 띠의 안내 글자. picked는 동영상의 고치는 단계
+fn hint(kind: Kind, mode: Mode, picked: bool) -> &'static str {
+    match (kind, mode) {
+        _ if picked => "끌어서 이동 · 가장자리로 크기 조절 · Enter 녹화",
+        (Kind::Video, Mode::Rect) => "끌어서 영역 선택 · Esc 취소",
+        (Kind::Video, Mode::Window) => "창을 눌러 선택 · Esc 취소",
+        (Kind::Video, Mode::Screen) => "모니터를 눌러 선택 · Esc 취소",
+        (Kind::Image, Mode::Rect) => "끌면 바로 캡처 · Esc 취소",
+        (Kind::Image, Mode::Window) => "창을 누르면 바로 캡처 · Esc 취소",
+        (Kind::Image, Mode::Screen) => "모니터를 누르면 바로 캡처 · Esc 취소",
+    }
+}
 /// 녹화 띠의 − · +로 고르는 프레임 수(1초에 화면을 최대 몇 번 볼지)
 const FPS_STEPS: [f64; 10] = [2.0, 4.0, 5.0, 8.0, 10.0, 12.0, 15.0, 20.0, 24.0, 30.0];
 
@@ -85,6 +101,7 @@ struct State {
     mons: Vec<Monitor>,
     vs: Rect,
     scale: f64,
+    kind: Kind,
     mode: Mode,
     overlay: HWND,
     tool: HWND,
@@ -101,25 +118,24 @@ struct State {
     drag: Option<Drag>,
     /// 새로 끌기 시작하기 전에 골라 두었던 영역(너무 작게 끌면 이리로 되돌린다)
     prev: Option<Rect>,
+    /// 이미지: 눌러서 고른 창 · 모니터. 마우스를 뗄 때 정해진다(누를 때 덮개를 닫으면 떼는 입력이 아래 창으로 간다)
+    press: Option<Rect>,
     last: Option<Rect>,
     result: Option<Rect>,
     buttons: Vec<Button>,
     hover: Option<usize>,
     hint: Rect,
+    /// 위쪽 띠에서 종류(동영상 · 이미지)와 방식 사이의 금
+    sep: Rect,
     // 녹화 띠의 크기와 그 안의 자리
     go_size: (i32, i32),
     go_rec: Rect,
     go_minus: Rect,
     go_fps: Rect,
     go_plus: Rect,
-    go_img: Rect,
     go_cancel: Rect,
     /// 녹화 띠에서 고른 프레임 수
     fps: f64,
-    /// 이미지만 찍는 화면인가(--image): 녹화 단추 · 프레임 수가 없다
-    only_image: bool,
-    /// 녹화 대신 이미지 한 장을 골랐는가(result와 함께 정해진다)
-    image: bool,
     font: HFONT,
     small: HFONT,
     bold: HFONT,
@@ -219,9 +235,23 @@ impl State {
 
     fn set_mode(&mut self, m: Mode) {
         self.mode = m;
+        self.reset();
+    }
+
+    /// 동영상 · 이미지를 바꾼다. 골라 둔 영역은 버리고 처음부터 고른다(이미지는 고르는 대로 찍히므로, 골라 둔 것을 말없이 찍지 않는다)
+    fn set_kind(&mut self, k: Kind) {
+        if self.kind != k {
+            self.kind = k;
+            self.reset();
+        }
+    }
+
+    /// 고르던 것을 버리고 고르기 전으로 돌아간다
+    fn reset(&mut self) {
         self.anchor = None;
         self.drag = None;
         self.prev = None;
+        self.press = None;
         self.picked = false;
         self.sel = None;
         unsafe {
@@ -232,20 +262,15 @@ impl State {
         self.place_go();
     }
 
-    fn hint_text(&self) -> &'static str {
-        match self.mode {
-            _ if self.picked && self.only_image => HINT_IMAGE,
-            _ if self.picked => HINT_PICKED,
-            Mode::Rect => "끌어서 영역 선택 · Esc 취소",
-            Mode::Window => "창을 눌러 선택 · Esc 취소",
-            Mode::Screen => "모니터를 눌러 선택 · Esc 취소",
-        }
-    }
-
-    /// 고르기를 끝내고 고치는 단계로 간다. 녹화는 녹화 단추나 Enter로, 이미지는 이미지 단추나 Space로 시작한다
+    /// 고르기를 끝낸다. 동영상은 고치는 단계로 가고(녹화 단추나 Enter로 시작한다), 이미지는 묻지 않고 바로 끝낸다
     fn settle(&mut self, r: Rect) {
         // 화면 밖으로 나간 부분(화면에 걸친 창)은 여기서 잘라, 보이는 것이 곧 찍힐 영역이 되게 한다
         let r = geom::clip_region(&r, &self.mons).filter(|r| r.w >= MIN && r.h >= MIN);
+        if let (Kind::Image, Some(r)) = (self.kind, r) {
+            self.result = Some(r);
+            unsafe { PostQuitMessage(0) };
+            return;
+        }
         self.picked = r.is_some();
         self.sel = r;
         self.redraw();
@@ -303,10 +328,9 @@ impl State {
         }
     }
 
-    /// 녹화 단추 · Enter(image = false), 이미지 단추 · Space(image = true): 고른 영역을 돌려주고 끝낸다
-    fn start(&mut self, image: bool) {
+    /// 녹화 단추 · Enter: 고른 영역을 돌려주고 끝낸다
+    fn start(&mut self) {
         if self.picked && self.drag.is_none() && self.sel.is_some() {
-            self.image = image || self.only_image;
             self.result = self.sel;
             unsafe { PostQuitMessage(0) };
         }
@@ -389,6 +413,17 @@ unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARA
                 st.place_go();
                 InvalidateRect(st.tool, null(), 0);
             } else if let Some(r) = st.target(x, y) {
+                if st.kind == Kind::Image {
+                    st.press = Some(r);
+                    SetCapture(hwnd);
+                } else {
+                    st.settle(r);
+                }
+            }
+        }
+        WM_LBUTTONUP if st.press.is_some() => {
+            ReleaseCapture();
+            if let Some(r) = st.press.take() {
                 st.settle(r);
             }
         }
@@ -424,11 +459,17 @@ unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARA
         }
         WM_RBUTTONUP => PostQuitMessage(0),
         WM_KEYDOWN if w as u16 == VK_ESCAPE => PostQuitMessage(0),
-        WM_KEYDOWN if w as u16 == VK_RETURN => st.start(false),
-        WM_KEYDOWN if w as u16 == VK_SPACE => st.start(true),
+        WM_KEYDOWN if w as u16 == VK_RETURN => st.start(),
+        // Tab: 동영상 ↔ 이미지(글자 글쇠는 한글 입력 상태에서 오지 않으므로 쓰지 않는다)
+        WM_KEYDOWN if w as u16 == VK_TAB => {
+            st.set_kind(if st.kind == Kind::Video { Kind::Image } else { Kind::Video });
+            let (x, y) = win::cursor_pos();
+            let t = st.target(x, y);
+            st.select(t);
+        }
         // + · − 글쇠: 프레임 수
-        WM_KEYDOWN if st.picked && !st.only_image && [VK_OEM_PLUS, VK_ADD].contains(&(w as u16)) => st.nudge_fps(1),
-        WM_KEYDOWN if st.picked && !st.only_image && [VK_OEM_MINUS, VK_SUBTRACT].contains(&(w as u16)) => st.nudge_fps(-1),
+        WM_KEYDOWN if st.picked && [VK_OEM_PLUS, VK_ADD].contains(&(w as u16)) => st.nudge_fps(1),
+        WM_KEYDOWN if st.picked && [VK_OEM_MINUS, VK_SUBTRACT].contains(&(w as u16)) => st.nudge_fps(-1),
         // 화살표 글쇠: 한 픽셀씩 옮긴다(Shift = 10픽셀). Ctrl과 함께면 오른쪽 · 아래 가장자리를 움직여 크기를 고친다
         WM_KEYDOWN if (VK_LEFT..=VK_DOWN).contains(&(w as u16)) && st.picked && st.drag.is_none() => {
             let step: i32 = if GetKeyState(VK_SHIFT as i32) < 0 { 10 } else { 1 };
@@ -466,6 +507,21 @@ unsafe fn icon(hdc: HDC, act: Act, c: (i32, i32), u: f64, color: COLORREF) {
         LineTo(hdc, c.0 + p(x1), c.1 + p(y1));
     };
     match act {
+        Act::Kind(Kind::Video) => {
+            // 캠코더: 몸통과 렌즈
+            Rectangle(hdc, c.0 + p(-7.5), c.1 + p(-4.5), c.0 + p(2.5) + 1, c.1 + p(4.5) + 1);
+            line(2.5, -1.5, 7.5, -4.5);
+            line(7.5, -4.5, 7.5, 4.5);
+            line(7.5, 4.5, 2.5, 1.5);
+        }
+        Act::Kind(Kind::Image) => {
+            // 사진: 테두리 안의 산
+            Rectangle(hdc, c.0 + p(-7.0), c.1 + p(-5.5), c.0 + p(7.0) + 1, c.1 + p(5.5) + 1);
+            line(-7.0, 3.5, -2.5, -1.0);
+            line(-2.5, -1.0, 1.0, 2.5);
+            line(1.0, 2.5, 3.0, 0.5);
+            line(3.0, 0.5, 7.0, 4.5);
+        }
         Act::Mode(Mode::Rect) => {
             // 모서리만 있는 네모(끌어서 고르는 영역)
             for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
@@ -515,7 +571,7 @@ unsafe extern "system" fn tool_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
             win::fill(mem, &all, rgb(0x3d, 0x3d, 0x3d));
             win::fill(mem, &all.grow(-1), rgb(0x20, 0x20, 0x20));
             for (i, b) in st.buttons.iter().enumerate() {
-                let on = b.act == Act::Mode(st.mode);
+                let on = b.act == Act::Mode(st.mode) || b.act == Act::Kind(st.kind);
                 if on || st.hover == Some(i) {
                     win::fill(mem, &b.r, if on { rgb(0x3a, 0x3a, 0x3a) } else { rgb(0x2d, 0x2d, 0x2d) });
                 }
@@ -531,7 +587,8 @@ unsafe extern "system" fn tool_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
                     win::draw_text(mem, st.font, b.text, &t, rgb(255, 255, 255), false);
                 }
             }
-            win::draw_text(mem, st.small, st.hint_text(), &st.hint, rgb(0xb4, 0xb4, 0xb4), true);
+            win::fill(mem, &st.sep, rgb(0x4a, 0x4a, 0x4a));
+            win::draw_text(mem, st.small, hint(st.kind, st.mode, st.picked), &st.hint, rgb(0xb4, 0xb4, 0xb4), true);
             BitBlt(hdc, 0, 0, rc.right, rc.bottom, mem, 0, 0, SRCCOPY);
             SelectObject(mem, old);
             DeleteObject(bmp);
@@ -555,9 +612,10 @@ unsafe extern "system" fn tool_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
         WM_LBUTTONUP => {
             let (x, y) = win::lparam_xy(l);
             match st.buttons.iter().find(|b| b.r.contains(x, y)).map(|b| b.act) {
+                Some(Act::Kind(k)) => st.set_kind(k),
                 Some(Act::Mode(m)) => st.set_mode(m),
                 Some(Act::Last) => {
-                    // 지난 영역도 바로 녹화하지 않고 고치는 단계로 간다
+                    // 지난 영역도 바로 녹화하지 않고 고치는 단계로 간다(이미지는 바로 찍는다)
                     if let Some(r) = st.last {
                         st.settle(r);
                     }
@@ -571,7 +629,7 @@ unsafe extern "system" fn tool_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
     0
 }
 
-/// 녹화 띠: 녹화 단추 · 프레임 수 · 이미지 단추 · 취소. 녹화 중의 정지 띠와 같은 모양이다
+/// 녹화 띠: 녹화 단추 · 프레임 수 · 취소. 녹화 중의 정지 띠와 같은 모양이다
 unsafe extern "system" fn go_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let Some(st) = state(hwnd) else { return DefWindowProcW(hwnd, msg, w, l) };
     match msg {
@@ -581,20 +639,15 @@ unsafe extern "system" fn go_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
             let mut ps: PAINTSTRUCT = zeroed();
             let hdc = BeginPaint(hwnd, &mut ps);
             win::fill(hdc, &Rect::new(0, 0, st.go_size.0, st.go_size.1), BG);
-            if !st.only_image {
-                win::fill(hdc, &st.go_rec, win::RED);
-                win::draw_text(hdc, st.bold, GO_TEXT, &st.go_rec, rgb(255, 255, 255), true);
-                // 프레임 수: 끝에 닿은 쪽 단추는 흐리게
-                for (r, text, dir) in [(st.go_minus, "−", -1), (st.go_plus, "+", 1)] {
-                    win::fill(hdc, &r, GRAY);
-                    let live = step_fps(st.fps, dir) != st.fps;
-                    win::draw_text(hdc, st.bold, text, &r, if live { rgb(255, 255, 255) } else { rgb(0x80, 0x80, 0x80) }, true);
-                }
-                win::draw_text(hdc, st.font, &fps_text(st.fps), &st.go_fps, rgb(255, 255, 255), true);
+            win::fill(hdc, &st.go_rec, win::RED);
+            win::draw_text(hdc, st.bold, GO_TEXT, &st.go_rec, rgb(255, 255, 255), true);
+            // 프레임 수: 끝에 닿은 쪽 단추는 흐리게
+            for (r, text, dir) in [(st.go_minus, "−", -1), (st.go_plus, "+", 1)] {
+                win::fill(hdc, &r, GRAY);
+                let live = step_fps(st.fps, dir) != st.fps;
+                win::draw_text(hdc, st.bold, text, &r, if live { rgb(255, 255, 255) } else { rgb(0x80, 0x80, 0x80) }, true);
             }
-            // 이미지 단추: 녹화 단추가 없으면(--image) 이것이 으뜸 단추다
-            win::fill(hdc, &st.go_img, if st.only_image { win::RED } else { GRAY });
-            win::draw_text(hdc, st.bold, if st.only_image { IMG_ONLY_TEXT } else { IMG_TEXT }, &st.go_img, rgb(255, 255, 255), true);
+            win::draw_text(hdc, st.font, &fps_text(st.fps), &st.go_fps, rgb(255, 255, 255), true);
             win::fill(hdc, &st.go_cancel, GRAY);
             win::draw_text(hdc, st.font, "취소", &st.go_cancel, rgb(255, 255, 255), true);
             EndPaint(hwnd, &ps);
@@ -602,9 +655,7 @@ unsafe extern "system" fn go_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
         WM_LBUTTONUP => {
             let (x, y) = win::lparam_xy(l);
             if st.go_rec.contains(x, y) {
-                st.start(false);
-            } else if st.go_img.contains(x, y) {
-                st.start(true);
+                st.start();
             } else if st.go_minus.contains(x, y) {
                 st.nudge_fps(-1);
             } else if st.go_plus.contains(x, y) {
@@ -626,9 +677,9 @@ pub struct Picked {
     pub image: bool,
 }
 
-/// 영역과 프레임 수, 녹화인지 이미지인지를 고른다. last는 지난번에 고른 영역(있으면 "지난 영역" 단추가 생긴다),
-/// fps는 처음 보여 줄 프레임 수. only_image면 이미지만 찍는 화면이다(녹화 단추 · 프레임 수가 없다). 취소하면 None
-pub fn pick(mons: &[Monitor], last: Option<Rect>, fps: f64, only_image: bool) -> Option<Picked> {
+/// 녹화인지 이미지인지, 영역과 프레임 수를 고른다. last는 지난번에 고른 영역(있으면 "지난 영역" 단추가 생긴다),
+/// fps는 처음 보여 줄 프레임 수. image면 위쪽 띠가 이미지를 고른 채로 뜬다(--image). 취소하면 None
+pub fn pick(mons: &[Monitor], last: Option<Rect>, fps: f64, image: bool) -> Option<Picked> {
     let vs = geom::bounds(mons);
     let (cx, cy) = win::cursor_pos();
     // 띠는 마우스가 있는 모니터의 위쪽 가운데에 띄운다
@@ -668,6 +719,7 @@ pub fn pick(mons: &[Monitor], last: Option<Rect>, fps: f64, only_image: bool) ->
             mons: mons.to_vec(),
             vs,
             scale,
+            kind: if image { Kind::Image } else { Kind::Video },
             mode: Mode::Rect,
             overlay,
             tool,
@@ -679,51 +731,43 @@ pub fn pick(mons: &[Monitor], last: Option<Rect>, fps: f64, only_image: bool) ->
             picked: false,
             drag: None,
             prev: None,
+            press: None,
             last,
             result: None,
             buttons: Vec::new(),
             hover: None,
             hint: Rect::new(0, 0, 0, 0),
+            sep: Rect::new(0, 0, 0, 0),
             go_size: (0, 0),
             go_rec: Rect::new(0, 0, 0, 0),
             go_minus: Rect::new(0, 0, 0, 0),
             go_fps: Rect::new(0, 0, 0, 0),
             go_plus: Rect::new(0, 0, 0, 0),
-            go_img: Rect::new(0, 0, 0, 0),
             go_cancel: Rect::new(0, 0, 0, 0),
             fps,
-            only_image,
-            image: false,
             font: win::font(10.0, false, scale),
             small: win::font(9.0, false, scale),
             bold: win::font(10.0, true, scale),
         });
 
-        // 녹화 띠 안의 자리(정지 띠와 같은 치수): 녹화 · − 초당 N프레임 + · 이미지 · 취소. --image면 이미지 · 취소뿐이다
+        // 녹화 띠 안의 자리(정지 띠와 같은 치수): 녹화 · − 초당 N프레임 + · 취소
         let (rw, rh) = win::text_size(screen, st.bold, GO_TEXT);
-        let (iw, _) = win::text_size(screen, st.bold, if only_image { IMG_ONLY_TEXT } else { IMG_TEXT });
         let (cw, _) = win::text_size(screen, st.font, "취소");
         // 프레임 수의 자리는 글자가 가장 길 때로 잡는다(바꿔도 단추가 움직이지 않게)
         let fw = win::text_size(screen, st.font, &fps_text(30.0)).0.max(win::text_size(screen, st.font, &fps_text(fps)).0);
         let gh = rh + st.px(14.0);
         let (top, ih) = (st.px(5.0), gh - st.px(10.0));
-        if only_image {
-            // 녹화 단추 · 프레임 수의 자리는 빈 채로 둔다(그리지도 눌리지도 않는다)
-            st.go_img = Rect::new(st.px(5.0), top, iw + st.px(22.0), ih);
-        } else {
-            st.go_rec = Rect::new(st.px(5.0), top, rw + st.px(22.0), ih);
-            st.go_minus = Rect::new(st.go_rec.right() + st.px(10.0), top, ih, ih);
-            st.go_fps = Rect::new(st.go_minus.right(), top, fw + st.px(12.0), ih);
-            st.go_plus = Rect::new(st.go_fps.right(), top, ih, ih);
-            st.go_img = Rect::new(st.go_plus.right() + st.px(10.0), top, iw + st.px(22.0), ih);
-        }
-        st.go_cancel = Rect::new(st.go_img.right() + st.px(6.0), top, cw + st.px(18.0), ih);
+        st.go_rec = Rect::new(st.px(5.0), top, rw + st.px(22.0), ih);
+        st.go_minus = Rect::new(st.go_rec.right() + st.px(10.0), top, ih, ih);
+        st.go_fps = Rect::new(st.go_minus.right(), top, fw + st.px(12.0), ih);
+        st.go_plus = Rect::new(st.go_fps.right(), top, ih, ih);
+        st.go_cancel = Rect::new(st.go_plus.right() + st.px(10.0), top, cw + st.px(18.0), ih);
         st.go_size = (st.go_cancel.right() + st.px(5.0), gh);
 
-        // 띠의 단추를 늘어놓는다
+        // 띠의 단추를 늘어놓는다: 동영상 · 이미지 | 사각형 · 창 · 전체 화면 · (지난 영역) · 닫기
         let (m, bh) = (st.px(6.0), st.px(36.0));
         let mut x = m;
-        let mut items: Vec<(Act, &'static str)> = vec![(Act::Mode(Mode::Rect), "사각형"), (Act::Mode(Mode::Window), "창"), (Act::Mode(Mode::Screen), "전체 화면")];
+        let mut items: Vec<(Act, &'static str)> = vec![(Act::Kind(Kind::Video), "동영상"), (Act::Kind(Kind::Image), "이미지"), (Act::Mode(Mode::Rect), "사각형"), (Act::Mode(Mode::Window), "창"), (Act::Mode(Mode::Screen), "전체 화면")];
         if last.is_some() {
             items.push((Act::Last, "지난 영역"));
         }
@@ -735,15 +779,22 @@ pub fn pick(mons: &[Monitor], last: Option<Rect>, fps: f64, only_image: bool) ->
             }
             st.buttons.push(Button { r: Rect::new(x, m, w, bh), act, text });
             x += w + st.px(2.0);
+            if act == Act::Kind(Kind::Image) {
+                // 종류와 방식 사이의 금
+                st.sep = Rect::new(x + st.px(4.0), m + st.px(8.0), st.px(1.0).max(1), bh - st.px(16.0));
+                x += st.px(11.0);
+            }
         }
         // 띠의 너비는 단추들과 가장 긴 안내 글자 가운데 넓은 쪽. 단추들은 가운데로 민다
-        let need = win::text_size(screen, st.small, if only_image { HINT_IMAGE } else { HINT_PICKED }).0 + st.px(24.0);
+        let hints = [Kind::Video, Kind::Image].into_iter().flat_map(|k| [Mode::Rect, Mode::Window, Mode::Screen].into_iter().flat_map(move |m| [hint(k, m, false), hint(k, m, true)]));
+        let need = hints.map(|t| win::text_size(screen, st.small, t).0).max().unwrap_or(0) + st.px(24.0);
         ReleaseDC(null_mut(), screen);
         let used = x - st.px(2.0) + m;
         let (tw, th) = (used.max(need), m + bh + st.px(24.0));
         for b in &mut st.buttons {
             b.r.x += (tw - used) / 2;
         }
+        st.sep.x += (tw - used) / 2;
         st.hint = Rect::new(0, m + bh, tw, st.px(22.0));
 
         let stp = &mut *st as *mut State;
@@ -782,7 +833,7 @@ pub fn pick(mons: &[Monitor], last: Option<Rect>, fps: f64, only_image: bool) ->
         let mut m: MSG = zeroed();
         while PeekMessageW(&mut m, null_mut(), 0, 0, PM_REMOVE) != 0 {}
         std::thread::sleep(std::time::Duration::from_millis(200));
-        st.result.map(|region| Picked { region, fps: st.fps, image: st.image })
+        st.result.map(|region| Picked { region, fps: st.fps, image: st.kind == Kind::Image })
     }
 }
 

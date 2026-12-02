@@ -30,7 +30,7 @@ const HELP: &str = "\
 {all-args}
 
 예:
-  screen2webp                                   영역을 고르고 녹화(F9로 정지)하거나 이미지 한 장
+  screen2webp                                   동영상 · 이미지를 고르고 영역을 고른다(녹화는 F9로 정지)
   screen2webp --last                            지난번에 고른 영역 그대로
   screen2webp --region 100,100,920,600 --seconds 8   화면 조작 없이 8초
   screen2webp --image --last                    지난 영역을 이미지 한 장으로(무손실, 클립보드에도 복사)";
@@ -173,7 +173,7 @@ fn run(a: Args, fps_given: bool) -> Result<(), String> {
     // 프레임 수: 고르는 화면에서는 거기서 고른 값(다음에 띄울 때를 위해 적어 둔다),
     // --region · --last는 명령줄의 값만 쓴다(적어 둔 값에 따라 스크립트의 결과가 달라지면 안 된다)
     let (mut fps, mut picked_fps) = (a.fps, load_fps());
-    // 이미지 한 장인가: --image를 주었거나, 고르는 화면에서 이미지 단추를 눌렀거나
+    // 이미지 한 장인가: --image를 주었거나(고르는 화면이 이미지를 고른 채로 뜬다), 고르는 화면의 위쪽 띠에서 이미지를 골랐거나
     let mut image = a.image;
     let asked = if let Some(s) = &a.region {
         parse_region(s).ok_or("--region은 X,Y,W,H 네 숫자입니다(예: 100,100,920,600).")?
@@ -183,8 +183,8 @@ fn run(a: Args, fps_given: bool) -> Result<(), String> {
         let first = if fps_given { a.fps } else { picked_fps.unwrap_or(a.fps) };
         match pick::pick(&mons, load_last().and_then(|r| geom::clip_region(&r, &mons)), first, a.image) {
             Some(p) => {
-                // --image로 띄운 화면에는 프레임 수를 고르는 단추가 없다 — 적어 둔 값을 건드리지 않는다
-                if !a.image {
+                // 이미지는 프레임 수를 고르는 단계가 없다 — 적어 둔 값을 건드리지 않는다
+                if !p.image {
                     (fps, picked_fps) = (p.fps, Some(p.fps));
                 }
                 image = p.image;
