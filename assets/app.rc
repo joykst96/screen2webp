@@ -1,0 +1,2 @@
+// 실행 파일의 아이콘. 번호 1은 win::app_icon이 읽는 번호와 같아야 한다
+1 ICON "icon.ico"

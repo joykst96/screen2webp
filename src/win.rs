@@ -241,8 +241,21 @@ fn draw_text_with(hdc: HDC, font: HFONT, s: &str, r: &Rect, color: COLORREF, fla
     }
 }
 
-/// 이 프로그램의 아이콘(빨간 동그라미). 아이콘 파일을 실행 파일에 넣지 않고 그려서 만든다 — 트레이 · 환경설정 창이 쓴다
+/// 이 프로그램의 아이콘 — 트레이 · 환경설정 창이 쓴다. 실행 파일에 넣은 것(assets/icon.ico, 리소스 1번)을 읽고,
+/// 없으면(리소스 컴파일러 없이 빌드했거나 시험 실행 파일이면) 그려서 만든다. 다 쓰면 DestroyIcon
 pub fn app_icon(size: i32) -> HICON {
+    unsafe {
+        // 번호로 읽을 때는 이름 자리에 번호를 넣는다(MAKEINTRESOURCE). 크기가 딱 맞는 것이 없으면 가까운 것을 늘이거나 줄여 준다
+        let icon = LoadImageW(hinstance(), 1 as PCWSTR, IMAGE_ICON, size, size, LR_DEFAULTCOLOR);
+        if !icon.is_null() {
+            return icon as HICON;
+        }
+    }
+    drawn_icon(size)
+}
+
+/// 그려서 만드는 아이콘(빨간 동그라미): 실행 파일에 아이콘이 없을 때의 안전망
+fn drawn_icon(size: i32) -> HICON {
     unsafe {
         let n = size.clamp(8, 256) as usize;
         let mut bi: BITMAPINFO = zeroed();

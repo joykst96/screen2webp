@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- 아이콘의 본: 어두운 바탕 · 영역의 네 모서리 · 빨간 녹화 점. icon.ico의 32픽셀 이상이 이 모양이고,
+       그보다 작은 것은 선을 굵게(2픽셀) · 끝을 반듯하게 · 바탕을 꽉 채워 따로 그렸다 -->
+  <rect x="2" y="2" width="60" height="60" rx="13" fill="#1F2329"/>
+  <path d="M14 25V18a4 4 0 0 1 4-4h7M39 14h7a4 4 0 0 1 4 4v7M50 39v7a4 4 0 0 1-4 4h-7M25 50h-7a4 4 0 0 1-4-4v-7"
+        fill="none" stroke="#F4F5F7" stroke-width="5" stroke-linecap="round"/>
+  <circle cx="32" cy="32" r="9" fill="#F0453A"/>
+</svg>
