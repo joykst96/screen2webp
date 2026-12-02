@@ -1,7 +1,7 @@
 //! 환경설정 창: 저장할 폴더(이미지 · 동영상) · 끝난 뒤 폴더 열기(이미지 · 동영상) · 백그라운드 상주 · 상주 중의 단축키 ·
 //! 이 창의 테마 · 언어. 직접 그린다(공용 컨트롤을 쓰지 않는다): 창 바탕 위에 둥근 카드 하나, 카드 안에 줄마다
 //! 왼쪽에 제목과 작은 설명 · 오른쪽에 조작 부품(토글 스위치 · 칸 나눔 단추 · 둥근 칸), 카드 아래에 저장 · 취소.
-//! 카드에는 옅은 그림자가 지고, 토글은 누르면 손잡이가 미끄러진다.
+//! 토글은 누르면 손잡이가 미끄러진다.
 //! 둥근 모양은 GDI+로(win::Smooth), 글자는 GDI로 그린다. 색은 밝은 것 · 어두운 것 두 벌이다(LIGHT · DARK) —
 //! 테마가 자동이면 Windows의 앱 모드를 따른다. 테마는 이 창에만 쓴다(고르는 화면 · 띠는 늘 어둡다).
 //! 폴더는 탐색기 모양의 창에서 고르고, 단축키는 칸을 누른 뒤 쓸 키를 눌러서 정한다 — 글자를 치는 칸이 없어서
@@ -59,8 +59,6 @@ struct Palette {
     /// 창 바탕
     window: COLORREF,
     card: COLORREF,
-    /// 카드의 그림자가 카드 가장자리에서 얼마나 진한가(검은색의 0~255)
-    shadow: u8,
     /// 카드 · 칸의 테두리
     border: COLORREF,
     /// 줄 사이의 금
@@ -96,7 +94,6 @@ struct Palette {
 const LIGHT: Palette = Palette {
     window: hex(0xeceef2),
     card: hex(0xffffff),
-    shadow: 28,
     border: hex(0xdfe2e8),
     rule: hex(0xeef0f3),
     text: hex(0x1f2329),
@@ -120,11 +117,10 @@ const LIGHT: Palette = Palette {
 };
 
 /// 아이콘 · 띠의 색(#1f2329 · #f4f5f7)에서 밝은 것과 같은 관계로 잡았다: 창 바탕이 카드보다 한 단계 가라앉고,
-/// 저장 단추는 뒤집혀 밝은 바탕에 어두운 글자다. 그림자는 어두운 바탕에서도 보이게 더 진하다
+/// 저장 단추는 뒤집혀 밝은 바탕에 어두운 글자다
 const DARK: Palette = Palette {
     window: hex(0x16191e),
     card: hex(0x1f2329),
-    shadow: 90,
     border: hex(0x3a414c),
     rule: hex(0x2b3038),
     text: hex(0xf4f5f7),
@@ -236,8 +232,8 @@ struct State {
     segs: [Rect; 2],
     msg_r: Rect,
     hover: Option<Hit>,
-    /// 미리 그려 둔 바탕(창 바탕 · 카드의 그림자 · 카드)과 그것을 그린 때의 (어두운가, 창 안쪽의 크기, 카드의 자리).
-    /// 넓은 것을 GDI+로 채우는 데 12ms쯤 걸린다 — 토글이 미끄러지는 동안 한 장마다 다시 채우면 끊기므로,
+    /// 미리 그려 둔 바탕(창 바탕 · 카드)과 그것을 그린 때의 (어두운가, 창 안쪽의 크기, 카드의 자리).
+    /// 넓은 것을 GDI+로 채우는 데 시간이 든다(그림자가 있던 때 12ms) — 토글이 미끄러지는 동안 한 장마다 다시 채우면 끊기므로,
     /// 테마나 크기가 바뀔 때만 다시 그리고 평소에는 옮기기만 한다
     back: Option<(HBITMAP, (bool, (i32, i32), Rect))>,
     /// 토글의 손잡이들(TOGGLES의 차례)
@@ -497,14 +493,12 @@ impl State {
         (card.w + 2 * m, fy + fh + m)
     }
 
-    /// 바탕: 창 바탕 · 카드의 그림자 · 카드
+    /// 바탕: 창 바탕 · 카드
     unsafe fn backdrop(&self, hdc: HDC, size: (i32, i32)) {
         let c = self.colors();
         let p = |v: i32| self.px(v);
         win::fill(hdc, &Rect::new(0, 0, size.0, size.1), c.window);
         let g = Smooth::new(hdc);
-        // 카드의 그림자: 아래로 4 내린 자리에서 둘레로 12까지 번진다(창 가장자리 20 · 카드와 저장 단추 사이 16 안에 든다)
-        g.shadow(&self.card, p(16), p(12), p(4), c.shadow);
         g.framed(&self.card, p(16), p(1).max(1), c.border, c.card);
     }
 
@@ -1102,23 +1096,16 @@ mod tests {
                     };
                     let rect = |hit: Hit| st.hits.iter().find(|(_, h)| *h == hit).unwrap().0;
                     let c = st.card;
-                    // 창 바탕, 카드의 깎인 모서리(네 곳 모두 카드가 아니라 창 바탕이 보인다 — 그림자가 져서 창 바탕보다
-                    // 밝지는 않다), 테두리, 카드 안
+                    // 창 바탕, 카드의 깎인 모서리(네 곳 모두 창 바탕이 보인다), 테두리, 카드 안
                     assert_eq!(at(2, 2), p.window, "{tname} {l:?}");
-                    let sum = |v: COLORREF| (v & 0xff) + (v >> 8 & 0xff) + (v >> 16 & 0xff);
-                    let no_brighter = |v: COLORREF| [0, 8, 16].iter().all(|&s| (v >> s & 0xff) <= (p.window >> s & 0xff));
                     for (x, y) in [(c.x, c.y), (c.right() - 1, c.y), (c.x, c.bottom() - 1), (c.right() - 1, c.bottom() - 1)] {
-                        assert!(at(x, y) != p.card && at(x, y) != p.border && no_brighter(at(x, y)), "{tname} {l:?} 모서리 {x},{y} {:06x}", at(x, y));
+                        assert_eq!(at(x, y), p.window, "{tname} {l:?} 모서리 {x},{y}");
                     }
-                    // 카드의 그림자: 카드 바로 아래가 가장 진하고, 멀어질수록 옅어져 저장 단추의 줄에 닿기 전에 사라진다.
-                    // 아래로 내린 그림자라 카드 위쪽은 아래쪽보다 옅다. 옆으로도 번진다
-                    let mx = c.x + c.w / 2;
-                    let fall: Vec<u32> = (0..=16).map(|d| sum(at(mx, c.bottom() + d))).collect();
-                    assert!(fall.windows(2).all(|w| w[0] <= w[1]) && fall[0] + 12 < fall[16], "{tname} {l:?} {fall:?}");
-                    assert_eq!(at(mx, c.bottom() + 16), p.window, "{tname} {l:?}");
-                    assert!(no_brighter(at(mx, c.bottom())), "{tname} {l:?}");
-                    assert!(sum(at(mx, c.bottom())) < sum(at(mx, c.y - 1)) && sum(at(mx, c.y - 1)) < sum(p.window), "{tname} {l:?}");
-                    assert!(sum(at(c.x - 1, c.y + c.h / 2)) < sum(at(c.x - 8, c.y + c.h / 2)) && sum(at(c.right(), c.y + c.h / 2)) < sum(p.window), "{tname} {l:?}");
+                    // 그림자가 없다: 카드 바로 둘레(위 · 아래 · 왼쪽 · 오른쪽)가 창 바탕 그대로다
+                    let (mx, my) = (c.x + c.w / 2, c.y + c.h / 2);
+                    for (x, y) in [(mx, c.y - 1), (mx, c.bottom()), (mx, c.bottom() + 4), (c.x - 1, my), (c.right(), my)] {
+                        assert_eq!(at(x, y), p.window, "{tname} {l:?} 카드 둘레 {x},{y}");
+                    }
                     assert_eq!((at(c.x + c.w / 2, c.y), at(c.x, c.y + c.h / 2)), (p.border, p.border), "{tname} {l:?}");
                     assert_eq!(at(c.x + 8, c.y + 30), p.card, "{tname} {l:?}");
                     // 줄 사이의 금
