@@ -1,0 +1,33 @@
+[package]
+name = "screen2webp"
+version = "0.2.0"
+edition = "2021"
+description = "화면의 한 영역을 작은 움직이는 webp로 녹화한다 (Windows)"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+libwebp-sys = { version = "0.14", features = ["sse41"] }
+lz4_flex = "0.11"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+# libwebp를 최적화 없이 빌드하면 묶기가 몹시 느리다 — 개발 빌드에서도 의존 크레이트는 최적화한다
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

@@ -1,0 +1,246 @@
+//! screen2webp — 화면의 한 영역을 작은 움직이는 webp로 녹화한다 (Windows).
+//!
+//! 용량이 작게 나오는 까닭
+//!   1. 화면이 바뀐 순간에만 프레임을 남긴다. 그대로인 동안은 앞 프레임의 길이만 늘어난다.
+//!   2. 프레임마다 찍은 시각을 적어 두고 그 간격을 프레임 길이로 쓴다(프레임 속도가 고정이 아니다).
+//!   3. 같은 자리를 픽셀 그대로 찍기 때문에 배경이 완전히 같아서, webp가 바뀐 부분만 저장한다(minimize_size).
+#![windows_subsystem = "windows"] // 터미널 창을 띄우지 않는다(녹화에 찍히지 않게). 터미널에서 띄웠으면 그 터미널에 글자를 찍는다
+
+mod capture;
+mod encode;
+mod geom;
+mod pick;
+mod ui;
+mod win;
+
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use std::sync::Arc;
+
+use clap::Parser;
+
+use geom::Rect;
+
+const HELP: &str = "\
+{about}
+
+쓰는 법: {usage}
+
+{all-args}
+
+예:
+  screen2webp                                   영역을 고르고 녹화, F9로 정지
+  screen2webp --last                            지난번에 고른 영역 그대로
+  screen2webp --region 100,100,920,600 --seconds 8   화면 조작 없이 8초";
+
+#[derive(Parser)]
+#[command(name = "screen2webp", about = "화면의 한 영역을 작은 움직이는 webp로 녹화한다.", help_template = HELP, disable_help_flag = true, next_help_heading = "옵션")]
+struct Args {
+    /// 저장할 파일(.webp)이나 폴더. 기본: 사진\screen2webp\rec-날짜-시각.webp
+    #[arg(help_heading = "저장할 곳")]
+    out: Option<PathBuf>,
+    /// X,Y,W,H (화면 픽셀). 주면 영역을 고르는 화면을 건너뛴다
+    #[arg(long, allow_hyphen_values = true, value_name = "X,Y,W,H")]
+    region: Option<String>,
+    /// 지난번에 고른 영역을 그대로 쓴다
+    #[arg(long)]
+    last: bool,
+    /// 이 시간이 지나면 저절로 멈춘다(0 = 직접 멈출 때까지)
+    #[arg(long, default_value_t = 0.0, value_name = "초")]
+    seconds: f64,
+    /// 정지 단축키 (예: ctrl+alt+r)
+    #[arg(long, default_value = "F9", value_name = "키")]
+    key: String,
+    /// 1초에 최대 몇 번 화면을 볼지. 바뀐 순간만 남으므로 올려도 가만히 있는 화면의 용량은 늘지 않는다
+    #[arg(long, default_value_t = 8.0, value_name = "N")]
+    fps: f64,
+    /// 가로가 이보다 넓으면 줄여서 저장 (0 = 줄이지 않음)
+    #[arg(long, default_value_t = 920, value_name = "N")]
+    max_width: u32,
+    /// 화질 0~100
+    #[arg(long, default_value_t = 78.0, value_name = "N")]
+    quality: f32,
+    /// 첫 화면을 보여 주는 시간의 상한, 초
+    #[arg(long, default_value_t = 0.8, value_name = "초")]
+    lead: f64,
+    /// 마지막 화면에서 멈춰 있는 시간, 초
+    #[arg(long, default_value_t = 2.5, value_name = "초")]
+    tail: f64,
+    /// 가만히 있는 구간을 이 시간으로 줄인다, 초 (0 = 실제 시간 그대로)
+    #[arg(long, default_value_t = 0.0, value_name = "초")]
+    max_still: f64,
+    /// 마우스 커서를 그리지 않는다
+    #[arg(long)]
+    no_cursor: bool,
+    /// 누르는 동안의 빨간 고리를 그리지 않는다
+    #[arg(long)]
+    no_clicks: bool,
+    /// 빨리 묶는다(용량은 커진다)
+    #[arg(long)]
+    fast: bool,
+    /// 프레임을 PNG로도 남긴다(확인용, <파일 이름>-frames 폴더)
+    #[arg(long)]
+    frames: bool,
+    /// 테두리와 정지 버튼을 띄우지 않는다(--region과 --seconds가 있어야 한다)
+    #[arg(long)]
+    no_ui: bool,
+    /// 끝난 뒤 탐색기로 파일을 보여 주지 않는다
+    #[arg(long)]
+    no_open: bool,
+    /// 이 안내를 보여 준다
+    #[arg(long, short, action = clap::ArgAction::Help)]
+    help: Option<bool>,
+    /// (시험용) 프레임 PNG 폴더를 다시 묶는다 — 파이썬판과 결과를 견줄 때
+    #[arg(long, hide = true, value_name = "폴더")]
+    encode_frames: Option<PathBuf>,
+    /// (시험용) --region을 한 번 찍어 PNG로 남긴다
+    #[arg(long, hide = true, value_name = "파일")]
+    grab_png: Option<PathBuf>,
+}
+
+fn say(s: &str) {
+    let mut o = std::io::stdout();
+    let _ = writeln!(o, "{s}");
+    let _ = o.flush();
+}
+
+/// 지난번에 고른 영역을 적어 두는 파일(파이썬판과 같은 파일 · 같은 모양)
+fn state_path() -> PathBuf {
+    PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join(".screen2webp.json")
+}
+
+fn load_last() -> Option<Rect> {
+    let s = std::fs::read_to_string(state_path()).ok()?;
+    let body = s.split_once("\"region\"")?.1;
+    let inner = body.split_once('[')?.1.split_once(']')?.0;
+    parse_region(inner)
+}
+
+fn save_last(r: &Rect) {
+    let _ = std::fs::write(state_path(), format!("{{\"region\": [{}, {}, {}, {}]}}", r.x, r.y, r.w, r.h));
+}
+
+fn parse_region(s: &str) -> Option<Rect> {
+    let v: Vec<i32> = s.split(',').map(|p| p.trim().parse().ok()).collect::<Option<_>>()?;
+    (v.len() == 4).then(|| Rect::new(v[0], v[1], v[2], v[3]))
+}
+
+fn run(a: Args) -> Result<(), String> {
+    if !(a.fps > 0.0) {
+        return Err("--fps는 0보다 커야 합니다.".into());
+    }
+    let opts = encode::Options { quality: a.quality, max_width: a.max_width, lead: a.lead, tail: a.tail, max_still: a.max_still, fast: a.fast, dump: None };
+    let default_out = || PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join("Pictures").join("screen2webp");
+    let mut out = a.out.clone().unwrap_or_else(default_out);
+    if !out.extension().is_some_and(|e| e.eq_ignore_ascii_case("webp")) {
+        out = out.join(format!("rec-{}.webp", win::stamp()));
+    }
+    let report = |info: &encode::Info| say(&format!("{}\n{:.1}초 · {}프레임 · {}x{} · {}KB", info.path.display(), info.seconds, info.frames, info.size.0, info.size.1, info.kb));
+
+    if let Some(dir) = &a.encode_frames {
+        let rec = encode::load_frames(dir, 0.0)?;
+        let info = encode::save(&rec, &out, &opts, &AtomicUsize::new(0), &AtomicBool::new(false))?;
+        report(&info);
+        return Ok(());
+    }
+
+    let mons = win::monitors();
+    let asked = if let Some(s) = &a.region {
+        parse_region(s).ok_or("--region은 X,Y,W,H 네 숫자입니다(예: 100,100,920,600).")?
+    } else if a.last {
+        load_last().ok_or("지난번에 고른 영역이 없습니다. --last 없이 한 번 고르세요.")?
+    } else {
+        match pick::pick(&mons, load_last().and_then(|r| geom::clip_region(&r, &mons))) {
+            Some(r) => r,
+            None => {
+                say("취소했습니다.");
+                return Ok(());
+            }
+        }
+    };
+    let region = geom::clip_region(&asked, &mons).ok_or_else(|| format!("영역 {}x{} (왼쪽 위 {},{})이 화면 밖입니다.{}", asked.w, asked.h, asked.x, asked.y, if a.last { " 모니터 구성이 바뀌었으면 --last 없이 다시 고르세요." } else { "" }))?;
+    if region != asked {
+        say("화면 밖으로 나간 부분은 잘라 냈습니다.");
+    }
+
+    if let Some(p) = &a.grab_png {
+        let rgb = capture::grab_once(region)?;
+        return image::save_buffer(p, &rgb, region.w as u32, region.h as u32, image::ExtendedColorType::Rgb8).map_err(|e| e.to_string());
+    }
+    save_last(&region);
+
+    let opts = encode::Options { dump: a.frames.then(|| out.with_file_name(format!("{}-frames", out.file_stem().unwrap_or_default().to_string_lossy()))), ..opts };
+    // 그려 넣는 커서의 크기는 영역이 있는 모니터의 배율을 따른다
+    let scale = geom::home_monitor(&region, &mons).map_or(1.0, |m| m.scale);
+    let cap = capture::Options { region, fps: a.fps, cursor: !a.no_cursor, clicks: !a.no_clicks, scale };
+    say(&format!("영역 {}x{} (왼쪽 위 {},{}) · 정지 {}", region.w, region.h, region.x, region.y, a.key.to_uppercase()));
+
+    let (info, missed) = if a.no_ui {
+        if !(a.seconds > 0.0) {
+            return Err("--no-ui에는 --seconds가 있어야 합니다.".into());
+        }
+        let shared = Arc::new(capture::Shared::default());
+        let s2 = shared.clone();
+        let secs = a.seconds;
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs_f64(secs));
+            s2.stop.store(true, Relaxed);
+        });
+        let rec = capture::run(&cap, &shared)?;
+        (encode::save(&rec, &out, &opts, &AtomicUsize::new(0), &AtomicBool::new(false))?, rec.missed)
+    } else {
+        match ui::record(cap, &a.key, a.seconds, &mons, out.clone(), opts)? {
+            Some(v) => v,
+            None => {
+                say("취소했습니다.");
+                return Ok(());
+            }
+        }
+    };
+    if missed > 0 {
+        say(&format!("화면을 못 찍은 순간이 있었습니다({missed}번). 그 앞뒤로 찍힌 것만 담았습니다."));
+    }
+    report(&info);
+    if !a.no_open {
+        let _ = std::process::Command::new("explorer").arg(format!("/select,{}", info.path.display())).spawn();
+    }
+    Ok(())
+}
+
+fn main() {
+    win::dpi_aware();
+    let console = win::attach_console();
+    let fail = |msg: &str| {
+        // 창 없이 띄웠으면(더블클릭 · 바로가기) 터미널이 없어 오류가 안 보인다 — 창으로 알린다
+        if console {
+            let _ = writeln!(std::io::stderr(), "{msg}");
+        } else {
+            win::message_box(msg);
+        }
+    };
+    let args = match Args::try_parse() {
+        Ok(a) => a,
+        Err(e) => {
+            let help = !e.use_stderr();
+            if help && console {
+                say(&e.to_string());
+            } else {
+                fail(&e.to_string());
+            }
+            std::process::exit(if help { 0 } else { 2 });
+        }
+    };
+    let code = match std::panic::catch_unwind(|| run(args)) {
+        Ok(Ok(())) => 0,
+        Ok(Err(msg)) => {
+            fail(&msg);
+            1
+        }
+        Err(_) => {
+            fail("예기치 못한 오류로 멈췄습니다.");
+            101
+        }
+    };
+    std::process::exit(code);
+}
