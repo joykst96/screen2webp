@@ -7,6 +7,7 @@
     uv run screen2webp.py                      # 영역을 끌어서 고르고 녹화, F9로 정지
     uv run screen2webp.py --last               # 지난번에 고른 영역 그대로
     uv run screen2webp.py --region 100,100,920,600 --seconds 8   # 화면 조작 없이 8초
+    uv run screen2webp.py --image              # 영역을 끌어서 고르고 이미지 한 장(무손실, 클립보드에도 복사)
 
 용량이 작게 나오는 까닭
   1. 화면이 바뀐 순간에만 프레임을 남긴다. 그대로인 동안은 앞 프레임의 길이만 늘어난다.
@@ -19,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import io
 import json
 import subprocess
 import sys
@@ -275,8 +277,59 @@ class Recorder:
         return {"path": str(out), "seconds": round(sum(ms) / 1000, 1), "frames": n, "size": list(size), "kb": round(out.stat().st_size / 1024)}
 
 
+# ───────── 이미지 한 장 ─────────
+def out_path(given, image):
+    """저장할 파일. 받은 것이 파일 이름(.webp, 이미지는 .png도)이면 그대로, 아니면 폴더로 보고 그 안에 날짜 · 시각으로 이름을 짓는다"""
+    out = Path(given) if given else Path.home() / "Pictures" / "screen2webp"
+    if out.suffix.lower() not in ((".webp", ".png") if image else (".webp",)):
+        out = out / f"{'img' if image else 'rec'}-{datetime.now():%Y%m%d-%H%M%S}.webp"
+    return out
+
+
+def copy_image(im):
+    """그림을 클립보드에 넣는다(CF_DIB). 못 넣으면 False. 넣은 그림은 이 프로그램이 끝난 뒤에도 남는다"""
+    b = io.BytesIO()
+    im.save(b, "BMP")  # RGB는 24비트, 아래 줄부터 — 파일 머리말 14바이트를 뺀 것이 CF_DIB다
+    data = b.getvalue()[14:]
+    kernel32.GlobalAlloc.restype = kernel32.GlobalLock.restype = user32.SetClipboardData.restype = ctypes.c_void_p
+    kernel32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
+    kernel32.GlobalLock.argtypes = kernel32.GlobalUnlock.argtypes = kernel32.GlobalFree.argtypes = user32.OpenClipboard.argtypes = [ctypes.c_void_p]
+    user32.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
+    for _ in range(20):  # 다른 프로그램이 클립보드를 잡고 있으면 잠깐 기다렸다 다시 해 본다
+        if user32.OpenClipboard(None):
+            break
+        time.sleep(0.025)
+    else:
+        return False
+    ok = False
+    try:
+        mem = kernel32.GlobalAlloc(2, len(data))  # GMEM_MOVEABLE
+        if mem:
+            p = kernel32.GlobalLock(mem)
+            if p:
+                ctypes.memmove(p, data, len(data))
+                kernel32.GlobalUnlock(mem)
+                ok = bool(user32.EmptyClipboard() and user32.SetClipboardData(8, mem))  # CF_DIB
+            if not ok:
+                kernel32.GlobalFree(mem)  # 넣었으면 메모리는 클립보드의 것이다 — 못 넣었을 때만 돌려준다
+    finally:
+        user32.CloseClipboard()
+    return ok
+
+
+def save_image(im, out):
+    """이미지 한 장을 무손실로 저장한다. 줄이지 않는다. 확장자가 .png면 PNG, 아니면 webp"""
+    out.parent.mkdir(parents=True, exist_ok=True)
+    if out.suffix.lower() == ".png":
+        im.save(out)
+    else:
+        # 무손실에서 quality는 화질이 아니라 누르는 데 들이는 품이다. method=6 · 100은 1~2% 작아질 뿐인데 열 배쯤 걸렸다
+        im.save(out, lossless=True, quality=75, method=4)
+    return {"path": str(out), "size": list(im.size), "kb": round(out.stat().st_size / 1024)}
+
+
 # ───────── 화면 ─────────
-def pick_region(tk):
+def pick_region(tk, what="녹화할"):
     """화면을 어둡게 덮고 끌어서 영역을 고른다. Esc = 취소. (x, y, w, h) 또는 None"""
     vx, vy, vw, vh = virtual_screen()
     root = tk.Tk()
@@ -288,7 +341,7 @@ def pick_region(tk):
     cv = tk.Canvas(root, bg="black", highlightthickness=0, cursor="crosshair")
     cv.pack(fill="both", expand=True)
     cx, cy = cursor_pos()
-    tip = cv.create_text(min(max(cx - vx, 260), vw - 260), min(max(cy - vy - 40, 30), vh - 30), fill="white", font=("Malgun Gothic", 16, "bold"), text="녹화할 영역을 끌어서 고르세요 · Esc 취소")
+    tip = cv.create_text(min(max(cx - vx, 260), vw - 260), min(max(cy - vy - 40, 30), vh - 30), fill="white", font=("Malgun Gothic", 16, "bold"), text=f"{what} 영역을 끌어서 고르세요 · Esc 취소")
     st = {"a": None, "rect": None, "out": None}
 
     def down(e):
@@ -407,8 +460,9 @@ def record_with_ui(tk, rec, key, seconds, save):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="화면의 한 영역을 작은 움직이는 webp로 녹화한다.")
-    ap.add_argument("out", nargs="?", help="저장할 파일(.webp)이나 폴더. 기본: 사진\\screen2webp\\rec-날짜-시각.webp")
+    ap = argparse.ArgumentParser(description="화면의 한 영역을 작은 움직이는 webp로 녹화한다. 이미지 한 장(무손실)도 찍는다.")
+    ap.add_argument("out", nargs="?", help="저장할 파일(.webp, 이미지는 .png도)이나 폴더. 기본: 사진\\screen2webp\\rec-날짜-시각.webp(이미지는 img-)")
+    ap.add_argument("--image", action="store_true", help="녹화하지 않고 이미지 한 장을 찍는다(무손실, 줄이지 않는다). 저장하면서 클립보드에도 복사한다")
     ap.add_argument("--region", help="X,Y,W,H (화면 픽셀). 주면 영역을 고르는 화면을 건너뛴다")
     ap.add_argument("--last", action="store_true", help="지난번에 고른 영역을 그대로 쓴다")
     ap.add_argument("--seconds", type=float, default=0, help="이 시간이 지나면 저절로 멈춘다(0 = 직접 멈출 때까지)")
@@ -443,7 +497,7 @@ def main():
         except Exception:
             raise SystemExit("지난번에 고른 영역이 없습니다. --last 없이 한 번 고르세요.")
     else:
-        region = pick_region(tk)
+        region = pick_region(tk, "찍을" if a.image else "녹화할")
         if not region:
             print("취소했습니다.")
             return
@@ -455,9 +509,24 @@ def main():
         print("화면 밖으로 나간 부분은 잘라 냈습니다.", flush=True)
     STATE.write_text(json.dumps({"region": region}), encoding="utf-8")
 
-    out = Path(a.out) if a.out else Path.home() / "Pictures" / "screen2webp"
-    if out.suffix.lower() != ".webp":
-        out = out / f"rec-{datetime.now():%Y%m%d-%H%M%S}.webp"
+    out = out_path(a.out, a.image)
+    if a.image:
+        print(f"영역 {region[2]}x{region[3]} (왼쪽 위 {region[0]},{region[1]})", flush=True)
+        try:
+            im = ImageGrab.grab(bbox=(region[0], region[1], region[0] + region[2], region[1] + region[3]), all_screens=True, include_layered_windows=True).convert("RGB")
+        except Exception:
+            raise SystemExit("화면을 읽지 못했습니다.")
+        copied = copy_image(im)  # 누르는 데 1초쯤 걸릴 수 있다(전체 화면) — 바로 붙여 넣을 수 있게 클립보드부터 채운다
+        try:
+            info = save_image(im, out)
+        except Exception as e:
+            raise SystemExit(f"실패: {e}")
+        print(f"{info['path']}\n이미지 · {info['size'][0]}x{info['size'][1]} · {info['kb']}KB" + (" · 클립보드에 복사" if copied else ""), flush=True)
+        if not copied:
+            print("클립보드에 복사하지 못했습니다(다른 프로그램이 클립보드를 쓰고 있을 수 있습니다).", flush=True)
+        if not a.no_open:
+            subprocess.Popen(["explorer", "/select,", info["path"]])
+        return
     rec = Recorder(region, fps=a.fps, cursor=not a.no_cursor, clicks=not a.no_clicks)
     save = lambda: rec.save(out, quality=a.quality, max_width=a.max_width, lead=a.lead, tail=a.tail, max_still=a.max_still, dump=out.with_name(out.stem + "-frames") if a.frames else None)
     print(f"영역 {region[2]}x{region[3]} (왼쪽 위 {region[0]},{region[1]}) · 정지 {a.key.upper()}", flush=True)

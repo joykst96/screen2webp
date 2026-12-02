@@ -30,16 +30,20 @@ const HELP: &str = "\
 {all-args}
 
 예:
-  screen2webp                                   영역을 고르고 녹화, F9로 정지
+  screen2webp                                   영역을 고르고 녹화(F9로 정지)하거나 이미지 한 장
   screen2webp --last                            지난번에 고른 영역 그대로
-  screen2webp --region 100,100,920,600 --seconds 8   화면 조작 없이 8초";
+  screen2webp --region 100,100,920,600 --seconds 8   화면 조작 없이 8초
+  screen2webp --image --last                    지난 영역을 이미지 한 장으로(무손실, 클립보드에도 복사)";
 
 #[derive(Parser)]
-#[command(name = "screen2webp", about = "화면의 한 영역을 작은 움직이는 webp로 녹화한다.", help_template = HELP, disable_help_flag = true, next_help_heading = "옵션")]
+#[command(name = "screen2webp", about = "화면의 한 영역을 작은 움직이는 webp로 녹화한다. 이미지 한 장(무손실)도 찍는다.", help_template = HELP, disable_help_flag = true, next_help_heading = "옵션")]
 struct Args {
-    /// 저장할 파일(.webp)이나 폴더. 기본: 사진\screen2webp\rec-날짜-시각.webp
+    /// 저장할 파일(.webp, 이미지는 .png도)이나 폴더. 기본: 사진\screen2webp\rec-날짜-시각.webp(이미지는 img-)
     #[arg(help_heading = "저장할 곳")]
     out: Option<PathBuf>,
+    /// 녹화하지 않고 이미지 한 장을 찍는다(무손실, 줄이지 않는다). 저장하면서 클립보드에도 복사한다
+    #[arg(long)]
+    image: bool,
     /// X,Y,W,H (화면 픽셀). 주면 영역을 고르는 화면을 건너뛴다
     #[arg(long, allow_hyphen_values = true, value_name = "X,Y,W,H")]
     region: Option<String>,
@@ -138,23 +142,28 @@ fn parse_region(s: &str) -> Option<Rect> {
     (v.len() == 4).then(|| Rect::new(v[0], v[1], v[2], v[3]))
 }
 
+/// 저장할 파일. 받은 것이 파일 이름(.webp, 이미지는 .png도)이면 그대로, 아니면 폴더로 보고 그 안에 날짜 · 시각으로 이름을 짓는다
+fn out_path(given: Option<&PathBuf>, image: bool) -> PathBuf {
+    let out = given.cloned().unwrap_or_else(|| PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join("Pictures").join("screen2webp"));
+    if out.extension().is_some_and(|e| e.eq_ignore_ascii_case("webp") || (image && e.eq_ignore_ascii_case("png"))) {
+        out
+    } else {
+        out.join(format!("{}-{}.webp", if image { "img" } else { "rec" }, win::stamp()))
+    }
+}
+
 /// fps_given: --fps를 명령줄에 직접 주었는가(주었으면 고르는 화면이 지난번 값 대신 그 값에서 시작한다)
 fn run(a: Args, fps_given: bool) -> Result<(), String> {
     if !(a.fps > 0.0) {
         return Err("--fps는 0보다 커야 합니다.".into());
     }
     let opts = encode::Options { quality: a.quality, max_width: a.max_width, lead: a.lead, tail: a.tail, max_still: a.max_still, dump: None, jobs: a.jobs };
-    let default_out = || PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join("Pictures").join("screen2webp");
-    let mut out = a.out.clone().unwrap_or_else(default_out);
-    if !out.extension().is_some_and(|e| e.eq_ignore_ascii_case("webp")) {
-        out = out.join(format!("rec-{}.webp", win::stamp()));
-    }
     let report = |info: &encode::Info| say(&format!("{}\n{:.1}초 · {}프레임 · {}x{} · {}KB", info.path.display(), info.seconds, info.frames, info.size.0, info.size.1, info.kb));
 
     if let Some(dir) = &a.encode_frames {
         let rec = encode::load_frames(dir, 0.0)?;
         let t = std::time::Instant::now();
-        let info = encode::save(&rec, &out, &opts, &AtomicUsize::new(0), &AtomicBool::new(false))?;
+        let info = encode::save(&rec, &out_path(a.out.as_ref(), false), &opts, &AtomicUsize::new(0), &AtomicBool::new(false))?;
         say(&format!("묶는 데 {:.2}초", t.elapsed().as_secs_f64()));
         report(&info);
         return Ok(());
@@ -164,16 +173,22 @@ fn run(a: Args, fps_given: bool) -> Result<(), String> {
     // 프레임 수: 고르는 화면에서는 거기서 고른 값(다음에 띄울 때를 위해 적어 둔다),
     // --region · --last는 명령줄의 값만 쓴다(적어 둔 값에 따라 스크립트의 결과가 달라지면 안 된다)
     let (mut fps, mut picked_fps) = (a.fps, load_fps());
+    // 이미지 한 장인가: --image를 주었거나, 고르는 화면에서 이미지 단추를 눌렀거나
+    let mut image = a.image;
     let asked = if let Some(s) = &a.region {
         parse_region(s).ok_or("--region은 X,Y,W,H 네 숫자입니다(예: 100,100,920,600).")?
     } else if a.last {
         load_last().ok_or("지난번에 고른 영역이 없습니다. --last 없이 한 번 고르세요.")?
     } else {
         let first = if fps_given { a.fps } else { picked_fps.unwrap_or(a.fps) };
-        match pick::pick(&mons, load_last().and_then(|r| geom::clip_region(&r, &mons)), first) {
-            Some((r, f)) => {
-                (fps, picked_fps) = (f, Some(f));
-                r
+        match pick::pick(&mons, load_last().and_then(|r| geom::clip_region(&r, &mons)), first, a.image) {
+            Some(p) => {
+                // --image로 띄운 화면에는 프레임 수를 고르는 단추가 없다 — 적어 둔 값을 건드리지 않는다
+                if !a.image {
+                    (fps, picked_fps) = (p.fps, Some(p.fps));
+                }
+                image = p.image;
+                p.region
             }
             None => {
                 say("취소했습니다.");
@@ -191,6 +206,24 @@ fn run(a: Args, fps_given: bool) -> Result<(), String> {
         return image::save_buffer(p, &rgb, region.w as u32, region.h as u32, image::ExtendedColorType::Rgb8).map_err(|e| e.to_string());
     }
     save_last(&region, picked_fps);
+    let out = out_path(a.out.as_ref(), image);
+
+    if image {
+        say(&format!("영역 {}x{} (왼쪽 위 {},{})", region.w, region.h, region.x, region.y));
+        let (w, h) = (region.w as u32, region.h as u32);
+        let rgb = capture::grab_once(region)?;
+        // 누르는 데 1초쯤 걸릴 수 있다(전체 화면) — 바로 붙여 넣을 수 있게 클립보드부터 채운다
+        let copied = win::copy_image(&rgb, w, h);
+        let info = encode::save_image(&rgb, w, h, &out)?;
+        say(&format!("{}\n이미지 · {}x{} · {}KB{}", info.path.display(), info.size.0, info.size.1, info.kb, if copied { " · 클립보드에 복사" } else { "" }));
+        if !copied {
+            say("클립보드에 복사하지 못했습니다(다른 프로그램이 클립보드를 쓰고 있을 수 있습니다).");
+        }
+        if !a.no_open {
+            let _ = std::process::Command::new("explorer").arg(format!("/select,{}", info.path.display())).spawn();
+        }
+        return Ok(());
+    }
 
     let opts = encode::Options { dump: a.frames.then(|| out.with_file_name(format!("{}-frames", out.file_stem().unwrap_or_default().to_string_lossy()))), ..opts };
     // 그려 넣는 커서의 크기는 영역이 있는 모니터의 배율을 따른다
@@ -269,4 +302,25 @@ fn main() {
         }
     };
     std::process::exit(code);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn out_paths() {
+        let p = |s: &str, image| out_path(Some(&PathBuf::from(s)), image);
+        assert_eq!(p("a.webp", false), PathBuf::from("a.webp"));
+        assert_eq!(p("a.WEBP", true), PathBuf::from("a.WEBP"));
+        assert_eq!(p("a.png", true), PathBuf::from("a.png"));
+        // 녹화는 webp뿐이다 — .png는 폴더로 본다(예전 그대로)
+        let rec = p("a.png", false);
+        assert_eq!(rec.parent(), Some(std::path::Path::new("a.png")));
+        assert!(rec.file_name().unwrap().to_string_lossy().starts_with("rec-"));
+        let img = p("shots", true);
+        assert_eq!(img.parent(), Some(std::path::Path::new("shots")));
+        let name = img.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(name.starts_with("img-") && name.ends_with(".webp"), "{name}");
+    }
 }

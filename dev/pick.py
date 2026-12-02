@@ -6,6 +6,9 @@
     uv run --no-project --with pillow dev/pick.py screen 2500 500          # 그 점이 있는 모니터
     uv run --no-project --with pillow dev/pick.py last                     # 띠의 "지난 영역" 단추(~/.screen2webp.json의 영역)
     uv run --no-project --with pillow dev/pick.py fps 2120 200 2520 500    # 고른 뒤 프레임 수를 15로 올리고, 움직이는 시험 창을 4초 녹화
+    uv run --no-project --with pillow dev/pick.py image 2120 200 2520 500  # 고른 뒤 Space — 녹화 대신 이미지 한 장
+    uv run --no-project --with pillow dev/pick.py imagebtn 2120 200 2520 500   # 고른 뒤 녹화 띠의 이미지 단추
+    uv run --no-project --with pillow dev/pick.py imageonly 2120 200 2520 500  # --image로 띄워(이미지 단추뿐인 띠) Enter
     uv run --no-project --with pillow dev/pick.py esc                      # 취소
 
 **화면이 3~5초 어두워지고 그동안 덮개가 포커스를 가져간다.** 돌리기 전에 사용자에게 알린다.
@@ -15,6 +18,9 @@
 (그건 dev/drive.py나 손으로 본다). Shift · Ctrl과 함께 누르는 화살표 글쇠도 볼 수 없다(글쇠 상태는 실제 자판을 따른다).
 fps는 `--fps 8`로 띄워 + 넷 · − 하나(8 → 10 → 12 → 15 → 20 → 15)를 누른다. 기대: 프레임 간격이 약 0.067초(8이면 0.125초),
 ~/.screen2webp.json에 "fps": 15가 적힌다. 영역 안에 시험 창(dev/anim.py)이 6초쯤 뜬다.
+image · imagebtn · imageonly는 녹화하지 않고 pick.webp에 이미지 한 장이 남아야 한다: 한 장짜리 무손실이고, 클립보드의 그림과
+픽셀까지 같고, 끝난 뒤 다시 찍은 화면과 같다(덮개 · 손잡이 · 녹화 띠가 찍히지 않았다 — 가만히 있는 영역으로 본다).
+클립보드에 들어 있던 글자 · 그림은 끝난 뒤 되돌린다.
 """
 import ctypes
 import subprocess
@@ -24,7 +30,9 @@ import time
 from ctypes import wintypes
 from pathlib import Path
 
-from PIL import ImageGrab
+from PIL import Image, ImageGrab
+
+import clip
 
 ctypes.windll.shcore.SetProcessDpiAwareness(2)
 u = ctypes.windll.user32
@@ -38,7 +46,11 @@ how, pts = sys.argv[1], [int(v) for v in sys.argv[2:6]]
 vx, vy = u.GetSystemMetrics(76), u.GetSystemMetrics(77)
 WM_KEYDOWN, WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP = 0x100, 0x200, 0x201, 0x202
 
-extra = ["--seconds", "4", "--fps", "8"] if how == "fps" else ["--seconds", "1.5"]
+extra = ["--seconds", "4", "--fps", "8"] if how == "fps" else ["--seconds", "1.5", "--image"] if how == "imageonly" else ["--seconds", "1.5"]
+IMAGE = how in ("image", "imagebtn", "imageonly")
+restore = clip.keep() if IMAGE else None
+if IMAGE:
+    clip.put_text("screen2webp 시험")  # 앞서 들어 있던 그림으로 통과하지 않게
 p = subprocess.Popen([str(EXE), str(OUT / "pick.webp"), *extra, "--no-open", "--frames"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
 ov = None
 for _ in range(40):
@@ -124,6 +136,17 @@ elif how == "last":
     u.PostMessageW(tool, WM_LBUTTONUP, 0, 20 << 16 | (rc.right - rc.left - 104))
     waiting()
     post(WM_KEYDOWN, 0x0D)  # Enter
+elif IMAGE:
+    x0, y0, x1, y1 = pts
+    drag(x0, y0, x1, y1)
+    go = waiting()
+    if how == "imagebtn":
+        # 이미지 단추는 프레임 수와 취소 사이, 띠 너비의 3/4쯤에 있다
+        rc = wintypes.RECT()
+        u.GetWindowRect(ctypes.c_void_p(go), ctypes.byref(rc))
+        u.PostMessageW(go, WM_LBUTTONUP, 0, 15 << 16 | (rc.right - rc.left) * 3 // 4)
+    else:
+        post(WM_KEYDOWN, 0x0D if how == "imageonly" else 0x20)  # Enter · Space
 elif how == "fps":
     x0, y0, x1, y1 = pts
     drag(x0, y0, x1, y1)
@@ -150,4 +173,20 @@ if how == "fps":
     gaps = sorted(round(b - a, 2) for a, b in zip(ts, ts[1:]))
     print(f"프레임 {len(ts)}장 · 가장 짧은 간격 {gaps[0] if gaps else None}초 · 가운데 간격 {gaps[len(gaps) // 2] if gaps else None}초")
     print("지난 영역 파일:", (Path.home() / ".screen2webp.json").read_text(encoding="utf-8"))
+if IMAGE:
+    x0, y0, x1, y1 = pts
+    time.sleep(0.3)
+    after = ImageGrab.grab(bbox=(x0, y0, x1, y1), all_screens=True, include_layered_windows=True).convert("RGB")
+    copied = clip.image()
+    restore()
+    f = OUT / "pick.webp"
+    if f.is_file():
+        with Image.open(f) as im:
+            frames, got = getattr(im, "n_frames", 1), im.convert("RGB")
+        print(f"파일: {frames}장 · {got.size[0]}x{got.size[1]} · {'무손실' if f.read_bytes()[12:16] == b'VP8L' else '무손실이 아니다'} · 기대 {x1 - x0}x{y1 - y0}")
+        print("클립보드의 그림:", "파일과 픽셀까지 같다" if copied is not None and copied.size == got.size and copied.tobytes() == got.tobytes() else "파일과 다르거나 없다")
+        print("끝난 뒤 다시 찍은 화면:", "파일과 픽셀까지 같다(덮개가 찍히지 않았다)" if after.size == got.size and after.tobytes() == got.tobytes() else "파일과 다르다 — 덮개가 찍혔거나 그사이 화면이 바뀌었다")
+    else:
+        print("파일이 생기지 않았다:", f)
+    print("녹화하지 않았다:", "예" if not (OUT / "pick-frames").exists() else "아니오 — 프레임 폴더가 있다")
 print("종료 코드:", p.returncode, "· 결과 폴더:", OUT)

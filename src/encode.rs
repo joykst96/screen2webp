@@ -401,6 +401,64 @@ fn merge(parts: &[Part], size: (u32, u32)) -> Result<Option<Vec<u8>>, String> {
     }
 }
 
+/// 이미지 한 장을 무손실로 누를 때 들이는 품(libwebp의 quality — 무손실에서는 화질이 아니라 얼마나 애써 누르느냐다).
+/// method=4 · 75는 Pillow의 `lossless=True, quality=75, method=4`와 같은 설정이다. method=6 · 100은 1~2% 작아질 뿐인데
+/// 열 배쯤 걸렸다(1920x1080 화면에서 955KB · 1.1초 → 940KB · 12초, Pillow로 잰 값). 같은 화면의 PNG는 1358KB.
+const STILL_EFFORT: f32 = 75.0;
+
+/// 저장한 이미지 한 장
+pub struct Still {
+    pub path: PathBuf,
+    pub size: (u32, u32),
+    pub kb: u64,
+}
+
+/// RGB 한 장을 무손실 webp로 누른다(풀면 픽셀이 그대로다)
+pub fn lossless(rgb: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
+    if w == 0 || h == 0 || rgb.len() != w as usize * h as usize * 3 {
+        return Err("이미지의 크기가 맞지 않습니다.".into());
+    }
+    unsafe {
+        let mut config = webp::WebPConfig::new().map_err(|_| "webp 설정을 준비하지 못했습니다.")?;
+        config.lossless = 1;
+        config.quality = STILL_EFFORT;
+        config.method = METHOD;
+        if webp::WebPValidateConfig(&config) == 0 {
+            return Err("webp 설정 값이 맞지 않습니다.".into());
+        }
+        let mut pic = webp::WebPPicture::new().map_err(|_| "webp 그림을 준비하지 못했습니다.")?;
+        pic.width = w as i32;
+        pic.height = h as i32;
+        pic.use_argb = 1;
+        let mut wr: webp::WebPMemoryWriter = zeroed();
+        webp::WebPMemoryWriterInit(&mut wr);
+        pic.writer = Some(webp::WebPMemoryWrite);
+        pic.custom_ptr = &mut wr as *mut _ as *mut core::ffi::c_void;
+        let ok = webp::WebPPictureImportRGB(&mut pic, rgb.as_ptr(), w as i32 * 3) != 0 && webp::WebPEncode(&config, &mut pic) != 0;
+        let code = pic.error_code;
+        webp::WebPPictureFree(&mut pic);
+        let out = if ok { Ok(std::slice::from_raw_parts(wr.mem, wr.size).to_vec()) } else { Err(format!("이미지를 webp로 누르지 못했습니다({code:?}).")) };
+        webp::WebPMemoryWriterClear(&mut wr);
+        out
+    }
+}
+
+/// 이미지 한 장을 무손실로 저장한다. 줄이지 않는다(픽셀 그대로가 무손실이다). 확장자가 .png면 PNG, 아니면 webp
+pub fn save_image(rgb: &[u8], w: u32, h: u32, out: &Path) -> Result<Still, String> {
+    if let Some(dir) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    let bytes = if out.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")) {
+        image::save_buffer(out, rgb, w, h, image::ExtendedColorType::Rgb8).map_err(|e| format!("{}: {e}", out.display()))?;
+        std::fs::metadata(out).map_or(0, |m| m.len())
+    } else {
+        let data = lossless(rgb, w, h)?;
+        std::fs::write(out, &data).map_err(|e| format!("{}: {e}", out.display()))?;
+        data.len() as u64
+    };
+    Ok(Still { path: out.to_path_buf(), size: (w, h), kb: (bytes as f64 / 1024.0).round() as u64 })
+}
+
 /// 프레임 PNG 폴더("NNNN-초.png", `--frames`가 남긴 것)를 찍은 것처럼 읽어 들인다. 파이썬판과 결과를 견줄 때 쓴다.
 pub fn load_frames(dir: &Path, tail_gap: f64) -> Result<Recording, String> {
     let mut files: Vec<(f64, PathBuf)> = Vec::new();
@@ -564,6 +622,44 @@ mod tests {
         let (one, many) = (encode(&rec, &opts(1, 200)), encode(&rec, &o));
         assert_eq!(one, many);
         assert_eq!(decode(&one).1.len(), n - 1); // 합쳐진 한 장이 빠졌다
+    }
+
+    #[test]
+    fn still_image_is_lossless() {
+        // 무손실로 누른 것을 풀면 픽셀이 그대로다(무늬 · 색 띠 · 네모가 있는 화면)
+        let (w, h) = (203u32, 121u32);
+        let rec = fake(w, h, 1);
+        let mut rgb = Vec::new();
+        rec.each(|_, f| {
+            rgb = f.to_vec();
+            Ok(())
+        })
+        .unwrap();
+        let data = lossless(&rgb, w, h).unwrap();
+        assert_eq!(&data[12..16], b"VP8L"); // 무손실 비트스트림
+        unsafe {
+            let (mut dw, mut dh) = (0, 0);
+            let p = webp::WebPDecodeRGB(data.as_ptr(), data.len(), &mut dw, &mut dh);
+            assert!(!p.is_null());
+            assert_eq!((dw as u32, dh as u32), (w, h));
+            assert!(std::slice::from_raw_parts(p, rgb.len()) == &rgb[..]);
+            webp::WebPFree(p as *mut _);
+        }
+        assert!(lossless(&rgb, w + 1, h).is_err()); // 크기가 안 맞는 버퍼는 읽지 않는다
+
+        // 파일로: webp와 png 둘 다 픽셀이 그대로다
+        for ext in ["webp", "png"] {
+            let p = std::env::temp_dir().join(format!("screen2webp-test-{}-still.{ext}", std::process::id()));
+            let info = save_image(&rgb, w, h, &p).unwrap();
+            assert_eq!(info.size, (w, h));
+            let bytes = std::fs::read(&p).unwrap();
+            let _ = std::fs::remove_file(&p);
+            if ext == "png" {
+                assert!(image::load_from_memory(&bytes).unwrap().into_rgb8().as_raw() == &rgb);
+            } else {
+                assert_eq!(bytes, data);
+            }
+        }
     }
 
     #[test]
