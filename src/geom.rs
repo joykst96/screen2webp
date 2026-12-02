@@ -86,6 +86,30 @@ pub fn clip_region(region: &Rect, mons: &[Monitor]) -> Option<Rect> {
     region.intersect(&bounds(mons))
 }
 
+/// 고른 영역을 잡아끌어 고친 결과. grip은 잡은 곳 — (가로, 세로)가 각각 -1(왼쪽 · 위 가장자리), 0, 1(오른쪽 · 아래 가장자리)이고
+/// (0, 0)은 안쪽을 잡아 통째로 옮기는 것이다. (dx, dy)는 잡은 뒤에 움직인 거리.
+///
+/// bounds 밖으로 나가지 않는다. 가장자리는 맞은편을 넘어가지 않고 크기가 min에서 멈춘다(뒤집히지 않는다).
+pub fn adjust(orig: &Rect, grip: (i32, i32), dx: i32, dy: i32, bounds: &Rect, min: i32) -> Rect {
+    if grip == (0, 0) {
+        let x = (orig.x + dx).min(bounds.right() - orig.w).max(bounds.x);
+        let y = (orig.y + dy).min(bounds.bottom() - orig.h).max(bounds.y);
+        return Rect::new(x, y, orig.w, orig.h);
+    }
+    let (mut l, mut t, mut r, mut b) = (orig.x, orig.y, orig.right(), orig.bottom());
+    match grip.0 {
+        -1 => l = (l + dx).max(bounds.x).min(r - min),
+        1 => r = (r + dx).min(bounds.right()).max(l + min),
+        _ => {}
+    }
+    match grip.1 {
+        -1 => t = (t + dy).max(bounds.y).min(b - min),
+        1 => b = (b + dy).min(bounds.bottom()).max(t + min),
+        _ => {}
+    }
+    Rect::new(l, t, r - l, b - t)
+}
+
 /// 정지 띠(bw x bh)의 왼쪽 위 자리. 영역과 테두리(t)를 건드리지 않고 한 모니터 안에 다 들어가는 곳을 찾는다.
 ///
 /// 영역이 가장 넓게 걸친 모니터부터, 모니터마다 영역의 아래 → 위 → 오른쪽 → 왼쪽을 본다.
@@ -161,6 +185,33 @@ mod tests {
         assert_eq!(clip_region(&r(5000, 100, 400, 300), &side()), None);
         assert_eq!(clip_region(&r(100, 100, 0, 300), &side()), None);
         assert_eq!(clip_region(&r(100, 100, -5, 300), &side()), None);
+    }
+
+    #[test]
+    fn adjust_moves_and_resizes() {
+        let vs = bounds(&side());
+        let o = r(2120, 200, 400, 300);
+        let adj = |grip, dx, dy| adjust(&o, grip, dx, dy, &vs, 16);
+        // 옮기기: 크기는 그대로, 화면 밖으로 나가지 않는다
+        assert_eq!(adj((0, 0), 50, 40), r(2170, 240, 400, 300));
+        assert_eq!(adj((0, 0), -5000, -5000), r(0, 0, 400, 300));
+        assert_eq!(adj((0, 0), 5000, 5000), r(3440, 780, 400, 300));
+        // 모서리 · 가장자리: 잡은 쪽만 움직인다
+        assert_eq!(adj((1, 1), 30, 20), r(2120, 200, 430, 320));
+        assert_eq!(adj((-1, -1), 30, 20), r(2150, 220, 370, 280));
+        assert_eq!(adj((-1, 0), -20, 999), r(2100, 200, 420, 300));
+        assert_eq!(adj((0, 1), 999, -100), r(2120, 200, 400, 200));
+        assert_eq!(adj((1, -1), 10, -10), r(2120, 190, 410, 310));
+        // 맞은편을 넘어가지 않는다(가장 작은 크기에서 멈춘다)
+        assert_eq!(adj((1, 0), -1000, 0), r(2120, 200, 16, 300));
+        assert_eq!(adj((-1, -1), 1000, 1000), r(2504, 484, 16, 16));
+        // 화면 끝에서 멈춘다
+        assert_eq!(adj((1, 1), 5000, 5000), r(2120, 200, 1720, 880));
+        assert_eq!(adj((-1, -1), -5000, -5000), r(0, 0, 2520, 500));
+        // 음수 좌표
+        let vs = bounds(&left());
+        assert_eq!(adjust(&r(-1720, 200, 400, 300), (0, 0), -5000, 0, &vs, 16), r(-2560, 200, 400, 300));
+        assert_eq!(adjust(&r(-1720, 200, 400, 300), (-1, 0), -5000, 0, &vs, 16), r(-2560, 200, 1240, 300));
     }
 
     /// 파이썬판 dev/check.py와 같은 값

@@ -3,9 +3,11 @@
     uv run --no-project --with pillow dev/drive.py        # Rust판(target\release\screen2webp.exe)
     uv run --no-project --with pillow dev/drive.py py     # 파이썬판(screen2webp.py)
 
-**약 8초 동안 화면 왼쪽 위에 시험 창(dev/anim.py)이 뜨고 실제 마우스가 저절로 움직인다.** 돌리기 전에 사용자에게 알린다.
-결과는 임시 폴더에 남는다: drive.webp, drive-frames\\(프레임), overlay.png · drag.png · recording.png(도중의 화면).
-기대: "영역 430x330 (왼쪽 위 190,190)"이 찍히고, recording.png에 빨간 테두리와 정지 띠가 보이고, 프레임에 커서와 누를 때의 빨간 고리가 있다.
+**약 10초 동안 화면 왼쪽 위에 시험 창(dev/anim.py)이 뜨고 실제 마우스가 저절로 움직인다.** 돌리기 전에 사용자에게 알린다.
+Rust판은 고른 뒤 기다리므로, 고른 영역의 안쪽을 잡아 (+20,+10) 옮기고 녹화 띠의 녹화 단추를 실제 마우스로 누른다.
+결과는 임시 폴더에 남는다: drive.webp, drive-frames\\(프레임), overlay.png · drag.png · recording.png(도중의 화면), Rust판은 picked.png · moved.png도.
+기대: Rust판은 "영역 430x330 (왼쪽 위 210,200)", 파이썬판은 "영역 430x330 (왼쪽 위 190,190)"이 찍히고,
+recording.png에 빨간 테두리와 정지 띠가 보이고, 프레임에 커서와 누를 때의 빨간 고리가 있다.
 """
 import ctypes
 import subprocess
@@ -25,7 +27,10 @@ OUT = Path(tempfile.mkdtemp(prefix="screen2webp-drive-"))
 anim = subprocess.Popen(["uv", "run", "--no-project", str(HERE / "anim.py"), "12"])
 time.sleep(1.5)
 EXE = HERE.parent / "target" / "release" / "screen2webp.exe"
-tool = ["uv", "run", str(HERE.parent / "screen2webp.py")] if "py" in sys.argv[1:] else [str(EXE)]
+RUST = "py" not in sys.argv[1:]
+u.FindWindowW.restype = ctypes.c_void_p
+u.FindWindowW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
+tool = [str(EXE)] if RUST else ["uv", "run", str(HERE.parent / "screen2webp.py")]
 p = subprocess.Popen(tool + [str(OUT / "drive.webp"), "--no-open", "--frames"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
 time.sleep(2.5)  # 덮개가 뜰 때까지
 grab = lambda name: ImageGrab.grab(bbox=(0, 0, 900, 700), all_screens=True).save(OUT / name)
@@ -46,6 +51,26 @@ for i in range(1, 11):
     move(190 + 43 * i, 190 + 33 * i)
 grab("drag.png")
 u.mouse_event(4, 0, 0, 0, 0)  # 뗌 — 영역 (190,190) 430x330
+if RUST:
+    # Rust판은 고른 뒤 기다린다: 안쪽(밝게 뚫린 곳)을 잡아 (+20,+10) 옮기고, 녹화 띠의 녹화 단추를 누른다
+    time.sleep(0.6)
+    grab("picked.png")
+    move(400, 350)
+    u.mouse_event(2, 0, 0, 0, 0)
+    time.sleep(0.1)
+    for i in range(1, 6):
+        move(400 + 4 * i, 350 + 2 * i)
+    u.mouse_event(4, 0, 0, 0, 0)  # 영역 (210,200) 430x330
+    time.sleep(0.5)
+    grab("moved.png")
+    go = u.FindWindowW("screen2webp.go", None)
+    rc = wintypes.RECT()
+    u.GetWindowRect(ctypes.c_void_p(go), ctypes.byref(rc))
+    move(rc.left + 20, (rc.top + rc.bottom) // 2)
+    time.sleep(0.2)
+    u.mouse_event(2, 0, 0, 0, 0)
+    time.sleep(0.1)
+    u.mouse_event(4, 0, 0, 0, 0)
 time.sleep(1.2)  # 녹화 시작
 for i in range(10):
     move(250 + 20 * i, 420)

@@ -18,8 +18,8 @@ use crate::geom::{self, Monitor, Rect};
 use crate::win::{self, rgb, wide};
 
 const T: i32 = 3; // 테두리 두께
-const BG: COLORREF = rgb(0x20, 0x21, 0x24);
-const GRAY: COLORREF = rgb(0x3c, 0x40, 0x43);
+pub(crate) const BG: COLORREF = rgb(0x20, 0x21, 0x24);
+pub(crate) const GRAY: COLORREF = rgb(0x3c, 0x40, 0x43);
 const WHITE: COLORREF = rgb(255, 255, 255);
 /// 띠의 크기는 글자가 가장 길 때로 재서 못 박는다. 짧은 글자로 재면 시간 · 프레임 수가 붙으면서 넓어져 영역 안으로 들어간다(찍힌다)
 const WIDEST: &str = "● 녹화 중  9999.9초 · 99999프레임";

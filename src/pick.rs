@@ -1,6 +1,9 @@
 //! 영역 고르기. Windows 캡처 도구(Win+Shift+S)처럼 화면을 어둡게 덮고, 위쪽 가운데의 띠에서 방식을 고른다:
 //! 사각형(끌어서) · 창(눌러서) · 전체 화면(모니터를 눌러서). 고른 부분만 밝게 뚫려 보인다.
 //!
+//! 고른다고 바로 녹화하지 않는다. 고른 영역에 손잡이가 생기고 옆에 녹화 띠가 뜬다 — 안쪽을 끌어 옮기고
+//! 가장자리 · 모서리를 끌어 크기를 고친 뒤, 녹화 단추(나 Enter)를 눌러야 영역이 정해진다.
+//!
 //! 덮개는 픽셀마다 투명도가 있는 창이다. 어두운 곳은 검정 40%, 고른 곳은 거의 투명(알파 1 — 0이면 그 자리의
 //! 마우스 입력이 아래 창으로 빠져나간다). 화면을 멈춰 세우지 않으므로 고르는 동안에도 아래 화면은 움직인다.
 use std::mem::{size_of, zeroed};
@@ -13,6 +16,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::geom::{self, Monitor, Rect};
+use crate::ui::{BG, GRAY};
 use crate::win::{self, rgb, wide};
 
 const DIM: u32 = 0x6600_0000; // 검정 40%
@@ -42,6 +46,19 @@ struct Button {
     text: &'static str,
 }
 
+/// 고른 영역을 잡아끄는 중
+struct Drag {
+    /// 잡은 곳(geom::adjust의 grip)
+    grip: (i32, i32),
+    /// 잡은 점(화면 좌표)
+    from: (i32, i32),
+    /// 잡을 때의 영역
+    orig: Rect,
+}
+
+const HINT_PICKED: &str = "끌어서 이동 · 가장자리로 크기 조절 · Enter 녹화";
+const GO_TEXT: &str = "● 녹화 (Enter)";
+
 struct State {
     mons: Vec<Monitor>,
     vs: Rect,
@@ -49,19 +66,31 @@ struct State {
     mode: Mode,
     overlay: HWND,
     tool: HWND,
+    /// 고른 영역 옆의 녹화 띠
+    go: HWND,
     mem: HDC,
     bits: *mut u32,
     /// 끌기 시작한 점(화면 좌표)
     anchor: Option<(i32, i32)>,
     /// 지금 밝게 보이는 곳(화면 좌표)
     sel: Option<Rect>,
+    /// 고르기가 끝나 고치는 단계인가(sel이 고른 영역이고, 마우스를 따라 바뀌지 않는다)
+    picked: bool,
+    drag: Option<Drag>,
+    /// 새로 끌기 시작하기 전에 골라 두었던 영역(너무 작게 끌면 이리로 되돌린다)
+    prev: Option<Rect>,
     last: Option<Rect>,
     result: Option<Rect>,
     buttons: Vec<Button>,
     hover: Option<usize>,
     hint: Rect,
+    // 녹화 띠의 크기와 그 안의 자리
+    go_size: (i32, i32),
+    go_rec: Rect,
+    go_cancel: Rect,
     font: HFONT,
     small: HFONT,
+    bold: HFONT,
 }
 
 impl State {
@@ -92,6 +121,15 @@ impl State {
             let t = self.px(1.0).max(1) + 1;
             self.paint(o.grow(t), EDGE);
             self.paint(o, CLEAR);
+            if self.picked {
+                // 손잡이: 모서리 넷과 가장자리 가운데 넷
+                let k = self.px(3.0).max(2);
+                for (gx, gy) in [(0, 0), (1, 0), (2, 0), (0, 1), (2, 1), (0, 2), (1, 2), (2, 2)] {
+                    let h = Rect::new(o.x + gx * o.w / 2 - k, o.y + gy * o.h / 2 - k, 2 * k + 1, 2 * k + 1);
+                    self.paint(h.grow(1), BOX);
+                    self.paint(h, EDGE);
+                }
+            }
             // 크기 표시: 고른 곳의 왼쪽 위 바깥, 자리가 없으면 안쪽
             let text = format!("{} x {}", s.w, s.h);
             let (tw, th) = win::text_size(self.mem, self.small, &text);
@@ -138,7 +176,7 @@ impl State {
     fn target(&self, x: i32, y: i32) -> Option<Rect> {
         match self.mode {
             Mode::Rect => self.anchor.map(|(ax, ay)| Rect::new(ax.min(x), ay.min(y), (x - ax).abs(), (y - ay).abs())).filter(|r| r.w > 0 && r.h > 0),
-            Mode::Window => window_at(x, y, [self.overlay, self.tool]).map(|(r, whole)| match self.monitor_at(x, y) {
+            Mode::Window => window_at(x, y, [self.overlay, self.tool, self.go]).map(|(r, whole)| match self.monitor_at(x, y) {
                 // 바탕 화면과 최대화한 창은 그 모니터 안으로(최대화한 창은 테두리가 모니터 밖으로 조금 나가 있다)
                 Some(m) if whole => r.intersect(&m).unwrap_or(m),
                 _ => r,
@@ -150,28 +188,94 @@ impl State {
     fn set_mode(&mut self, m: Mode) {
         self.mode = m;
         self.anchor = None;
+        self.drag = None;
+        self.prev = None;
+        self.picked = false;
+        self.sel = None;
         unsafe {
             ReleaseCapture();
             InvalidateRect(self.tool, null(), 0);
         }
-        self.select(None);
+        self.redraw();
+        self.place_go();
     }
 
     fn hint_text(&self) -> &'static str {
         match self.mode {
+            _ if self.picked => HINT_PICKED,
             Mode::Rect => "끌어서 영역 선택 · Esc 취소",
             Mode::Window => "창을 눌러 선택 · Esc 취소",
             Mode::Screen => "모니터를 눌러 선택 · Esc 취소",
         }
     }
+
+    /// 고르기를 끝내고 고치는 단계로 간다. 녹화는 녹화 단추나 Enter로 시작한다
+    fn settle(&mut self, r: Rect) {
+        // 화면 밖으로 나간 부분(화면에 걸친 창)은 여기서 잘라, 보이는 것이 곧 찍힐 영역이 되게 한다
+        let r = geom::clip_region(&r, &self.mons).filter(|r| r.w >= MIN && r.h >= MIN);
+        self.picked = r.is_some();
+        self.sel = r;
+        self.redraw();
+        self.place_go();
+        unsafe { InvalidateRect(self.tool, null(), 0) };
+    }
+
+    /// 고친 영역을 보여 준다. 어느 모니터에도 안 걸치는 곳(모니터 사이의 빈 곳)으로는 가지 않는다
+    fn reshape(&mut self, r: Rect) {
+        if geom::home_monitor(&r, &self.mons).is_some() {
+            self.select(Some(r));
+        }
+    }
+
+    /// 고른 영역의 어디를 가리키는지(geom::adjust의 grip). 고른 영역 밖이거나 아직 고르는 중이면 None
+    fn grip_at(&self, x: i32, y: i32) -> Option<(i32, i32)> {
+        let s = self.sel.filter(|_| self.picked)?;
+        let g = self.px(6.0).max(4);
+        if !s.grow(g).contains(x, y) {
+            return None;
+        }
+        // 가장자리에서 g 안쪽까지가 손잡이. 영역이 작으면 안쪽(옮기기)이 남도록 줄인다
+        let side = |v: i32, lo: i32, hi: i32| {
+            let inner = g.min((hi - lo) / 4);
+            if v < lo + inner {
+                -1
+            } else if v >= hi - inner {
+                1
+            } else {
+                0
+            }
+        };
+        Some((side(x, s.x, s.right()), side(y, s.y, s.bottom())))
+    }
+
+    /// 녹화 띠를 고른 영역 옆에 둔다(정지 띠와 같은 차례로 자리를 찾는다). 고치는 단계가 아니면 숨긴다
+    fn place_go(&mut self) {
+        let Some(s) = self.sel.filter(|_| self.picked) else {
+            unsafe { ShowWindow(self.go, SW_HIDE) };
+            return;
+        };
+        let (bw, bh) = self.go_size;
+        let t = self.px(1.0).max(1) + 1 + self.px(4.0); // 흰 테두리와 손잡이
+        // 바깥에 자리가 없으면 안쪽 아래에 둔다 — 녹화 전에 덮개와 함께 사라지므로 찍히지 않는다
+        let (x, y) = geom::place_bar(&s, bw, bh, &self.mons, t, self.px(6.0)).unwrap_or((s.x + (s.w - bw) / 2, s.bottom() - bh - self.px(16.0)));
+        unsafe { SetWindowPos(self.go, HWND_TOPMOST, x, y, bw, bh, SWP_NOACTIVATE | SWP_SHOWWINDOW) };
+    }
+
+    /// 녹화 단추 · Enter: 고른 영역을 돌려주고 끝낸다
+    fn start(&mut self) {
+        if self.picked && self.drag.is_none() && self.sel.is_some() {
+            self.result = self.sel;
+            unsafe { PostQuitMessage(0) };
+        }
+    }
 }
 
 /// (x, y)에 있는 맨 위의 창과 그 자리. 둘째 값은 모니터 안으로 잘라야 하는 창(바탕 화면 · 최대화한 창)인지
-fn window_at(x: i32, y: i32, own: [HWND; 2]) -> Option<(Rect, bool)> {
+fn window_at(x: i32, y: i32, own: [HWND; 3]) -> Option<(Rect, bool)> {
     struct Find {
         x: i32,
         y: i32,
-        own: [HWND; 2],
+        own: [HWND; 3],
         found: Option<(Rect, bool)>,
     }
     unsafe extern "system" fn cb(hwnd: HWND, l: LPARAM) -> BOOL {
@@ -218,34 +322,81 @@ unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARA
     match msg {
         WM_MOUSEMOVE => {
             let (x, y) = at();
-            let t = st.target(x, y);
-            st.select(t);
+            if let Some(r) = st.drag.as_ref().map(|d| geom::adjust(&d.orig, d.grip, x - d.from.0, y - d.from.1, &st.vs, MIN)) {
+                st.reshape(r);
+            } else if !st.picked {
+                let t = st.target(x, y);
+                st.select(t);
+            }
         }
         WM_LBUTTONDOWN => {
             let (x, y) = at();
-            if st.mode == Mode::Rect {
+            if let (Some(grip), Some(orig)) = (st.grip_at(x, y), st.sel) {
+                // 고른 영역을 잡았다 — 옮기거나 크기를 고친다. 끄는 동안 녹화 띠는 숨긴다
+                st.drag = Some(Drag { grip, from: (x, y), orig });
+                SetCapture(hwnd);
+                ShowWindow(st.go, SW_HIDE);
+            } else if st.mode == Mode::Rect {
+                // 바깥에서 끌면 새로 고른다
+                st.prev = st.sel.filter(|_| st.picked);
+                st.picked = false;
                 st.anchor = Some((x, y));
                 SetCapture(hwnd);
+                st.redraw();
+                st.place_go();
+                InvalidateRect(st.tool, null(), 0);
             } else if let Some(r) = st.target(x, y) {
-                st.result = Some(r);
-                PostQuitMessage(0);
+                st.settle(r);
             }
+        }
+        WM_LBUTTONUP if st.drag.is_some() => {
+            st.drag = None;
+            ReleaseCapture();
+            st.place_go();
         }
         WM_LBUTTONUP if st.anchor.is_some() => {
             let (x, y) = at();
             let r = st.target(x, y);
             st.anchor = None;
             ReleaseCapture();
-            match r {
-                Some(r) if r.w >= MIN && r.h >= MIN => {
-                    st.result = Some(r);
-                    PostQuitMessage(0);
-                }
-                _ => st.select(None), // 너무 작다 — 다시 고른다
+            match (r, st.prev.take()) {
+                (Some(r), _) if r.w >= MIN && r.h >= MIN => st.settle(r),
+                (_, Some(p)) => st.settle(p), // 너무 작다 — 골라 두었던 영역으로 되돌린다
+                _ => st.select(None),         // 너무 작다 — 다시 고른다
             }
+        }
+        // 고친 뒤의 마우스 모양: 안쪽은 옮기기, 가장자리 · 모서리는 그 방향의 화살표
+        WM_SETCURSOR if st.picked => {
+            let (x, y) = win::cursor_pos();
+            let id = match st.grip_at(x, y) {
+                Some((0, 0)) => IDC_SIZEALL,
+                Some((_, 0)) => IDC_SIZEWE,
+                Some((0, _)) => IDC_SIZENS,
+                Some((a, b)) if a == b => IDC_SIZENWSE,
+                Some(_) => IDC_SIZENESW,
+                None => IDC_CROSS,
+            };
+            SetCursor(LoadCursorW(null_mut(), id));
+            return 1;
         }
         WM_RBUTTONUP => PostQuitMessage(0),
         WM_KEYDOWN if w as u16 == VK_ESCAPE => PostQuitMessage(0),
+        WM_KEYDOWN if w as u16 == VK_RETURN => st.start(),
+        // 화살표 글쇠: 한 픽셀씩 옮긴다(Shift = 10픽셀). Ctrl과 함께면 오른쪽 · 아래 가장자리를 움직여 크기를 고친다
+        WM_KEYDOWN if (VK_LEFT..=VK_DOWN).contains(&(w as u16)) && st.picked && st.drag.is_none() => {
+            let step: i32 = if GetKeyState(VK_SHIFT as i32) < 0 { 10 } else { 1 };
+            let (dx, dy) = match w as u16 {
+                VK_LEFT => (-step, 0),
+                VK_RIGHT => (step, 0),
+                VK_UP => (0, -step),
+                _ => (0, step),
+            };
+            let grip = if GetKeyState(VK_CONTROL as i32) < 0 { (dx.abs().min(1), dy.abs().min(1)) } else { (0, 0) };
+            if let Some(s) = st.sel {
+                st.reshape(geom::adjust(&s, grip, dx, dy, &st.vs, MIN));
+                st.place_go();
+            }
+        }
         // 숫자 글쇠로도 방식을 바꾼다: 1 사각형 · 2 창 · 3 전체 화면
         WM_KEYDOWN if (0x31..=0x33).contains(&w) => {
             st.set_mode([Mode::Rect, Mode::Window, Mode::Screen][w - 0x31]);
@@ -359,11 +510,42 @@ unsafe extern "system" fn tool_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
             match st.buttons.iter().find(|b| b.r.contains(x, y)).map(|b| b.act) {
                 Some(Act::Mode(m)) => st.set_mode(m),
                 Some(Act::Last) => {
-                    st.result = st.last;
-                    PostQuitMessage(0);
+                    // 지난 영역도 바로 녹화하지 않고 고치는 단계로 간다
+                    if let Some(r) = st.last {
+                        st.settle(r);
+                    }
                 }
                 Some(Act::Close) => PostQuitMessage(0),
                 None => {}
+            }
+        }
+        _ => return DefWindowProcW(hwnd, msg, w, l),
+    }
+    0
+}
+
+/// 녹화 띠: 녹화 단추와 취소. 녹화 중의 정지 띠와 같은 모양이다
+unsafe extern "system" fn go_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    let Some(st) = state(hwnd) else { return DefWindowProcW(hwnd, msg, w, l) };
+    match msg {
+        WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT, // 글쇠 입력(Enter · Esc)은 덮개가 계속 받는다
+        WM_ERASEBKGND => return 1,
+        WM_PAINT => {
+            let mut ps: PAINTSTRUCT = zeroed();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            win::fill(hdc, &Rect::new(0, 0, st.go_size.0, st.go_size.1), BG);
+            win::fill(hdc, &st.go_rec, win::RED);
+            win::draw_text(hdc, st.bold, GO_TEXT, &st.go_rec, rgb(255, 255, 255), true);
+            win::fill(hdc, &st.go_cancel, GRAY);
+            win::draw_text(hdc, st.font, "취소", &st.go_cancel, rgb(255, 255, 255), true);
+            EndPaint(hwnd, &ps);
+        }
+        WM_LBUTTONUP => {
+            let (x, y) = win::lparam_xy(l);
+            if st.go_rec.contains(x, y) {
+                st.start();
+            } else if st.go_cancel.contains(x, y) {
+                PostQuitMessage(0);
             }
         }
         _ => return DefWindowProcW(hwnd, msg, w, l),
@@ -383,7 +565,9 @@ pub fn pick(mons: &[Monitor], last: Option<Rect>) -> Option<Rect> {
         let overlay = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, wide("screen2webp.pick").as_ptr(), wide("screen2webp").as_ptr(), WS_POPUP, vs.x, vs.y, vs.w, vs.h, null_mut(), null_mut(), win::hinstance(), null());
         // 띠는 덮개가 임자인 창이라 늘 덮개 위에 있다
         let tool = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, wide("screen2webp.tool").as_ptr(), wide("screen2webp").as_ptr(), WS_POPUP, 0, 0, 10, 10, overlay, null_mut(), win::hinstance(), null());
-        if overlay.is_null() || tool.is_null() {
+        win::register_class("screen2webp.go", Some(go_proc), IDC_ARROW, null_mut());
+        let go = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, wide("screen2webp.go").as_ptr(), wide("screen2webp").as_ptr(), WS_POPUP, 0, 0, 10, 10, overlay, null_mut(), win::hinstance(), null());
+        if overlay.is_null() || tool.is_null() || go.is_null() {
             return None;
         }
 
@@ -413,18 +597,34 @@ pub fn pick(mons: &[Monitor], last: Option<Rect>) -> Option<Rect> {
             mode: Mode::Rect,
             overlay,
             tool,
+            go,
             mem,
             bits: bits as *mut u32,
             anchor: None,
             sel: None,
+            picked: false,
+            drag: None,
+            prev: None,
             last,
             result: None,
             buttons: Vec::new(),
             hover: None,
             hint: Rect::new(0, 0, 0, 0),
+            go_size: (0, 0),
+            go_rec: Rect::new(0, 0, 0, 0),
+            go_cancel: Rect::new(0, 0, 0, 0),
             font: win::font(10.0, false, scale),
             small: win::font(9.0, false, scale),
+            bold: win::font(10.0, true, scale),
         });
+
+        // 녹화 띠 안의 자리(정지 띠와 같은 치수)
+        let (rw, rh) = win::text_size(screen, st.bold, GO_TEXT);
+        let (cw, _) = win::text_size(screen, st.font, "취소");
+        let gh = rh + st.px(14.0);
+        st.go_rec = Rect::new(st.px(5.0), st.px(5.0), rw + st.px(22.0), gh - st.px(10.0));
+        st.go_cancel = Rect::new(st.go_rec.right() + st.px(6.0), st.px(5.0), cw + st.px(18.0), gh - st.px(10.0));
+        st.go_size = (st.go_cancel.right() + st.px(5.0), gh);
 
         // 띠의 단추를 늘어놓는다
         let (m, bh) = (st.px(6.0), st.px(36.0));
@@ -442,13 +642,20 @@ pub fn pick(mons: &[Monitor], last: Option<Rect>) -> Option<Rect> {
             st.buttons.push(Button { r: Rect::new(x, m, w, bh), act, text });
             x += w + st.px(2.0);
         }
+        // 띠의 너비는 단추들과 가장 긴 안내 글자 가운데 넓은 쪽. 단추들은 가운데로 민다
+        let need = win::text_size(screen, st.small, HINT_PICKED).0 + st.px(24.0);
         ReleaseDC(null_mut(), screen);
-        let (tw, th) = (x - st.px(2.0) + m, m + bh + st.px(24.0));
+        let used = x - st.px(2.0) + m;
+        let (tw, th) = (used.max(need), m + bh + st.px(24.0));
+        for b in &mut st.buttons {
+            b.r.x += (tw - used) / 2;
+        }
         st.hint = Rect::new(0, m + bh, tw, st.px(22.0));
 
         let stp = &mut *st as *mut State;
         SetWindowLongPtrW(overlay, GWLP_USERDATA, stp as isize);
         SetWindowLongPtrW(tool, GWLP_USERDATA, stp as isize);
+        SetWindowLongPtrW(go, GWLP_USERDATA, stp as isize);
         let round = DWMWCP_ROUND;
         DwmSetWindowAttribute(tool, DWMWA_WINDOW_CORNER_PREFERENCE as u32, &round as *const _ as *const _, 4);
 
@@ -467,6 +674,8 @@ pub fn pick(mons: &[Monitor], last: Option<Rect>) -> Option<Rect> {
         ReleaseCapture();
         SetWindowLongPtrW(overlay, GWLP_USERDATA, 0);
         SetWindowLongPtrW(tool, GWLP_USERDATA, 0);
+        SetWindowLongPtrW(go, GWLP_USERDATA, 0);
+        DestroyWindow(go);
         DestroyWindow(tool);
         DestroyWindow(overlay);
         SelectObject(mem, old);
@@ -474,6 +683,7 @@ pub fn pick(mons: &[Monitor], last: Option<Rect>) -> Option<Rect> {
         DeleteDC(mem);
         DeleteObject(st.font);
         DeleteObject(st.small);
+        DeleteObject(st.bold);
         // 덮개가 화면에서 사라질 때까지(찍히지 않게)
         let mut m: MSG = zeroed();
         while PeekMessageW(&mut m, null_mut(), 0, 0, PM_REMOVE) != 0 {}
