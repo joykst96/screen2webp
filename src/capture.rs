@@ -68,11 +68,6 @@ impl Recording {
         Ok(())
     }
 
-    /// 눌러 둔 프레임이 차지하는 바이트
-    pub fn held(&self) -> usize {
-        self.frames.iter().map(|f| f.delta.len()).sum()
-    }
-
     /// 찍은 것처럼 프레임을 더한다(시험 · 프레임 폴더에서 다시 묶기)
     pub fn push(&mut self, rgb: &[u8], last: &mut Vec<u8>, t: f64) {
         let mut delta = rgb.to_vec();

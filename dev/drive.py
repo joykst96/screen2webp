@@ -1,6 +1,7 @@
 """손으로 하는 흐름의 시험: screen2webp를 띄우고 마우스 끌기 · 누르기 · F9를 흉내 낸다.
 
-    uv run --no-project --with pillow dev/drive.py
+    uv run --no-project --with pillow dev/drive.py        # Rust판(target\release\screen2webp.exe)
+    uv run --no-project --with pillow dev/drive.py py     # 파이썬판(screen2webp.py)
 
 **약 8초 동안 화면 왼쪽 위에 시험 창(dev/anim.py)이 뜨고 실제 마우스가 저절로 움직인다.** 돌리기 전에 사용자에게 알린다.
 결과는 임시 폴더에 남는다: drive.webp, drive-frames\\(프레임), overlay.png · drag.png · recording.png(도중의 화면).
@@ -8,6 +9,7 @@
 """
 import ctypes
 import subprocess
+import sys
 import tempfile
 import time
 from ctypes import wintypes
@@ -22,7 +24,9 @@ OUT = Path(tempfile.mkdtemp(prefix="screen2webp-drive-"))
 
 anim = subprocess.Popen(["uv", "run", "--no-project", str(HERE / "anim.py"), "12"])
 time.sleep(1.5)
-p = subprocess.Popen(["uv", "run", str(HERE.parent / "screen2webp.py"), str(OUT / "drive.webp"), "--no-open", "--frames"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+EXE = HERE.parent / "target" / "release" / "screen2webp.exe"
+tool = ["uv", "run", str(HERE.parent / "screen2webp.py")] if "py" in sys.argv[1:] else [str(EXE)]
+p = subprocess.Popen(tool + [str(OUT / "drive.webp"), "--no-open", "--frames"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
 time.sleep(2.5)  # 덮개가 뜰 때까지
 grab = lambda name: ImageGrab.grab(bbox=(0, 0, 900, 700), all_screens=True).save(OUT / name)
 grab("overlay.png")
