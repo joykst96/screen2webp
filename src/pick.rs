@@ -141,6 +141,8 @@ struct State {
     fps: f64,
     font: HFONT,
     small: HFONT,
+    /// Windows의 아이콘 글꼴(설정 단추의 톱니바퀴). 없으면 직접 그린다
+    glyphs: Option<HFONT>,
     bold: HFONT,
 }
 
@@ -548,7 +550,7 @@ unsafe fn icon(hdc: HDC, act: Act, c: (i32, i32), u: f64, color: COLORREF) {
             line(-3.0, -2.5, 3.5, -2.5);
         }
         Act::Settings => {
-            // 톱니바퀴: 동그라미와 여덟 개의 이
+            // 톱니바퀴(아이콘 글꼴이 없을 때만 쓴다): 동그라미와 여덟 개의 이
             Ellipse(hdc, c.0 + p(-3.5), c.1 + p(-3.5), c.0 + p(3.5) + 1, c.1 + p(3.5) + 1);
             for k in 0..8 {
                 let (s, co) = (k as f64 * std::f64::consts::FRAC_PI_4).sin_cos();
@@ -592,7 +594,11 @@ unsafe extern "system" fn tool_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
                 }
                 let iw = st.px(16.0);
                 let ix = if b.text.is_empty() { b.r.x + b.r.w / 2 } else { b.r.x + st.px(12.0) + iw / 2 };
-                icon(mem, b.act, (ix, b.r.y + b.r.h / 2), st.scale, rgb(255, 255, 255));
+                match (b.act, st.glyphs) {
+                    // 톱니바퀴는 Windows의 설정 아이콘(U+E713)을 쓴다 — 선으로 그리면 이 크기에서 톱니바퀴로 보이지 않는다
+                    (Act::Settings, Some(f)) => win::draw_text(mem, f, "\u{E713}", &b.r, rgb(255, 255, 255), true),
+                    _ => icon(mem, b.act, (ix, b.r.y + b.r.h / 2), st.scale, rgb(255, 255, 255)),
+                }
                 if !b.text.is_empty() {
                     let t = Rect::new(b.r.x + st.px(12.0) + iw + st.px(8.0), b.r.y, b.r.w, b.r.h);
                     win::draw_text(mem, st.font, b.text, &t, rgb(255, 255, 255), false);
@@ -771,6 +777,7 @@ pub fn pick(mons: &[Monitor], last: Option<Rect>, fps: f64, image: bool) -> Pick
             fps,
             font: win::font(10.0, false, scale),
             small: win::font(9.0, false, scale),
+            glyphs: win::icon_font((16.0 * scale).round() as i32),
             bold: win::font(10.0, true, scale),
         });
 
@@ -853,6 +860,9 @@ pub fn pick(mons: &[Monitor], last: Option<Rect>, fps: f64, image: bool) -> Pick
         DeleteDC(mem);
         DeleteObject(st.font);
         DeleteObject(st.small);
+        if let Some(f) = st.glyphs {
+            DeleteObject(f);
+        }
         DeleteObject(st.bold);
         // 덮개가 화면에서 사라질 때까지(찍히지 않게)
         let mut m: MSG = zeroed();

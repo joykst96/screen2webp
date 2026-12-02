@@ -164,6 +164,30 @@ pub fn font(pt: f64, bold: bool, scale: f64) -> HFONT {
     unsafe { CreateFontW(-(pt * scale * 96.0 / 72.0).round() as i32, 0, 0, 0, if bold { 700 } else { 400 }, 0, 0, 0, DEFAULT_CHARSET as u32, 0, 0, CLEARTYPE_QUALITY as u32, 0, wide("Malgun Gothic").as_ptr()) }
 }
 
+/// Windows의 아이콘 글꼴(Windows 11은 Segoe Fluent Icons, 10은 Segoe MDL2 Assets). px는 글자 높이(픽셀).
+/// 둘 다 없으면 None — 없는 글꼴 이름을 주면 Windows가 다른 글꼴로 바꿔 주므로, 실제로 잡힌 글꼴 이름을 본다
+pub fn icon_font(px: i32) -> Option<HFONT> {
+    unsafe {
+        let hdc = GetDC(null_mut());
+        let mut found = None;
+        for face in ["Segoe Fluent Icons", "Segoe MDL2 Assets"] {
+            let f = CreateFontW(-px, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET as u32, 0, 0, ANTIALIASED_QUALITY as u32, 0, wide(face).as_ptr());
+            let old = SelectObject(hdc, f);
+            let mut got = [0u16; 64];
+            let n = GetTextFaceW(hdc, 64, got.as_mut_ptr()).clamp(0, 63) as usize;
+            SelectObject(hdc, old);
+            // 돌려주는 길이에 끝의 0이 들어 있다
+            if String::from_utf16_lossy(&got[..n]).trim_end_matches('\0').eq_ignore_ascii_case(face) {
+                found = Some(f);
+                break;
+            }
+            DeleteObject(f);
+        }
+        ReleaseDC(null_mut(), hdc);
+        found
+    }
+}
+
 /// 글자의 크기(픽셀)
 pub fn text_size(hdc: HDC, font: HFONT, s: &str) -> (i32, i32) {
     unsafe {
