@@ -1,112 +1,177 @@
+<div align="center">
+
+<img src="assets/icon.svg" width="88" alt="">
+
 # screen2webp
 
-화면의 한 영역을 작은 움직이는 webp로 녹화한다. 같은 화면에서 이미지 한 장(무손실)도 찍는다 — 저장하면서 클립보드에도 복사한다. Windows 전용, 실행 파일 하나(2.0MB)다. 저장할 폴더와 단축키는 환경설정 창에서 정하고, 트레이에 상주시켜 단축키로 바로 띄울 수도 있다.
+**Record a region of your screen as a tiny animated WebP.**<br>
+Built for the short "click here, then here" clips that go into forum posts, docs and issues.
 
-## 준비
+**English** · [한국어](README.ko.md)
 
-Rust가 깔려 있으면 한 번 빌드한다. `target\release\screen2webp.exe`가 생긴다.
+<img src="docs/demo.en.webp" width="760" alt="Picking a region, adjusting it, recording, and stopping with F9">
+
+<sub>Recorded with screen2webp itself — 17 s · 189 frames · 920×820 · <b>255 KB</b></sub>
+
+</div>
+
+## Why
+
+A screen clip for a post has to behave like an image: paste it, and it plays. GIF does that but is limited to 256 colors and gets large quickly; video files are small but most editors won't inline them.
+
+Animated WebP is full color, plays wherever an image does, and — recorded the way screen2webp records it — stays small. This is the clip that was saved in the demo above:
+
+<div align="center">
+
+<img src="docs/result.en.webp" width="560" alt="The recorded clip: a settings panel being operated">
+
+<sub>7.4 s · 44 frames · 832×552 · <b>31 KB</b></sub>
+
+</div>
+
+## Highlights
+
+<table>
+<tr><td width="170"><b>Small files</b></td><td>A frame is written only when the screen actually changed, and only the changed pixels go into it. A still screen costs nothing, however long it lasts.</td></tr>
+<tr><td width="170"><b>Real timing</b></td><td>Each frame carries the time that really passed, so playback runs at the speed you worked — no fixed frame rate to tune.</td></tr>
+<tr><td width="170"><b>Fast to save</b></td><td>Frames are encoded on all cores and merged without re-encoding: 74 frames at 920×656 take 0.44 s instead of 2.42 s.</td></tr>
+<tr><td width="170"><b>Lossless stills</b></td><td>The same picker takes a pixel-exact screenshot: lossless WebP, about 30% smaller than PNG, copied to the clipboard as it is saved.</td></tr>
+<tr><td width="170"><b>Nothing in the shot</b></td><td>The red border and the stop bar always sit outside the region. The picker dims the screen like the Windows Snipping Tool and lets you fix the region before recording.</td></tr>
+<tr><td width="170"><b>One 2 MB file</b></td><td>A single native executable. No runtime, no installer, no background service unless you turn on the tray icon and its global hotkeys.</td></tr>
+</table>
+
+## How it stays small
+
+<img src="docs/why-small.en.svg" alt="Fixed-interval recording keeps 24 frames; screen2webp keeps 9 and stores only the changed pixels">
+
+1. **Only changed moments become frames.** The screen is checked a few times a second (`--fps`, 8 by default). If every pixel equals the previous frame, nothing is kept — the previous frame simply lasts longer.
+2. **Real elapsed time is the frame duration.** There is no fixed frame rate in the file, so raising `--fps` makes motion smoother without making an idle screen any bigger.
+3. **Only changed pixels are stored.** The region is captured pixel for pixel, so the background is identical between frames and libwebp (`minimize_size`) keeps just the part that differs.
+
+So the size is set not by how long you record, but by **how much of the area changes, and how often**.
+
+- Small: clicking buttons, opening menus, typing, progress bars.
+- Larger: scrolling, dragging windows, big images changing at once, video. Narrow the region or lower `--fps` for those.
+
+Measured on a 920×900 region: 15 s of a dialog opening and closing ≈ 600 KB; 8 s of an image being generated ≈ 480 KB; 28 s of three images changing ≈ 500 KB; 8 s of ticking a box and pressing a button at 419×546 = 85 KB.
+
+## Saving is fast
+
+<img src="docs/parallel.en.svg" alt="Frames are split into chunks of four, encoded by one worker per core, and merged into one file without re-encoding">
+
+Encoding animated WebP well is slow when done frame after frame. screen2webp hands chunks of four frames to one worker per core. Each worker is first fed the last frame of the previous chunk, so even the first frame of a chunk is stored as a difference; the encoded chunks are then copied into one file as they are.
+
+Time to encode, 8 cores / 16 threads:
+
+| Clip | Single thread | Parallel | File |
+|---|---:|---:|---:|
+| 74 frames · 920×656 | 2.42 s | **0.44 s** | 1173 KB |
+| 42 frames · 740×608 | 0.52 s | **0.16 s** | 150 KB |
+| 52 frames · 453×506 | 0.76 s | **0.14 s** | 330 KB |
+| 60 frames · 920×900 | 1.09 s | **0.30 s** | 204 KB |
+| 300 frames · 920×900, busy screen | 7.04 s | **1.49 s** | 944 KB |
+
+The parallel result decodes to the same video: same frame count and durations, file size within 0.1%, PSNR within 0.1 dB.
+
+## Get it
+
+Windows 10 / 11. There are no prebuilt downloads yet — build it once with [Rust](https://rustup.rs):
 
 ```powershell
 cargo build --release
 ```
 
-아이콘(`assets\icon.ico`)은 빌드할 때 실행 파일에 넣는다. Windows SDK의 리소스 컴파일러(`rc.exe`)가 없으면 아이콘 없이 빌드된다 — 쓰는 데는 지장이 없다.
+This produces `target\release\screen2webp.exe`. It is a windowless program: double-click it, make a shortcut to it, or let it live in the tray. The icon is embedded when the Windows SDK resource compiler (`rc.exe`) is available; without it the build still works, just without an icon.
 
-창 없는 프로그램이라 더블클릭해도 터미널 창이 뜨지 않는다. 자주 쓴다면 바로가기를 만들어 두거나, 환경설정에서 백그라운드 상주를 켜고 단축키로 띄운다.
+## How to use
 
-## 쓰는 법
+<img src="docs/flow.en.svg" alt="Start, pick a region, then either adjust and record a video or capture an image instantly">
 
-1. `target\release\screen2webp.exe`를 더블클릭한다(터미널에서 불러도 된다). 터미널 창은 뜨지 않는다.
-2. 화면이 어두워지고 위쪽 가운데에 띠가 뜬다. Windows 캡처 도구(Win+Shift+S)와 같은 방식이다. 먼저 띠의 왼쪽에서 **동영상**(처음에 골라져 있다)이나 **이미지**를 고르고(Tab으로도 바꾼다), 그 오른쪽에서 영역을 고르는 방식을 고른다.
-   - **사각형**: 끌어서 고른다.
-   - **창**: 마우스를 올리면 그 창이 밝아진다. 눌러서 고른다.
-   - **전체 화면**: 모니터를 눌러서 고른다.
-   - **지난 영역**: 지난번에 고른 자리를 불러온다.
-   - 띠 오른쪽의 **톱니바퀴**는 환경설정 창을 띄운다. 창을 닫으면 고르는 화면으로 돌아온다.
-   - 숫자 글쇠 1 · 2 · 3으로도 방식을 바꾼다. Esc나 오른쪽 버튼은 취소.
-3. **이미지**를 골랐으면 영역을 고르는 대로(끌던 마우스를 놓거나, 창 · 모니터 · 지난 영역을 누르면) 묻지 않고 바로 한 장 찍는다. 무손실 webp로 저장하고 **클립보드에도 복사**하므로 바로 붙여 넣을 수 있다(Ctrl+V). 끝나면 탐색기가 파일을 보여 준다(환경설정에서 끌 수 있다).
-4. **동영상**은 고른다고 바로 녹화되지 않는다. 고른 영역에 손잡이가 생기고 옆에 **● 녹화** 띠가 뜬다. 여기서 영역을 고칠 수 있다.
-   - 안쪽을 끌면 옮겨지고, 가장자리 · 모서리를 끌면 크기가 바뀐다. 바깥에서 끌면 새로 고른다.
-   - 화살표 글쇠는 한 픽셀씩 옮긴다(Shift와 함께면 10픽셀). Ctrl+화살표는 오른쪽 · 아래 가장자리를 움직여 크기를 바꾼다.
-   - 띠의 **− 초당 8프레임 +**(또는 − · + 글쇠)로 프레임 수를 고른다: 2 · 4 · 5 · 8 · 10 · 12 · 15 · 20 · 24 · 30. 고른 값은 다음에 띄울 때도 그대로다.
-5. **● 녹화**(또는 Enter)를 누르면 녹화를 시작한다. 영역 둘레에 빨간 테두리가 생기면 녹화 중이다. 테두리와 정지 띠는 영역 밖이라 찍히지 않는다. **F9**나 **■ 정지**로 멈춘다. 띠에 "묶는 중… 12/85"가 나오고, 끝나면 탐색기가 파일을 보여 준다(환경설정에서 끌 수 있다).
+1. **Start it** — double-click, a global hotkey, or the tray icon. The screen dims and a bar appears at the top, like the Windows Snipping Tool (Win+Shift+S).
+2. **Choose what to make** on the left of the bar — **Video** (default) or **Image**; Tab switches. Then choose how to pick: **Rectangle** (drag), **Window** (click a window), **Full screen** (click a monitor), or **Last region**. Keys 1 · 2 · 3 switch the mode; Esc or right-click cancels.
+3. **Image**: the shot is taken the moment you finish picking. It is saved as lossless WebP and copied to the clipboard, ready for Ctrl+V.
+4. **Video**: picking does not start recording. The region gets handles and a **● Record** bar, so you can fix it first:
+   - drag inside to move, drag an edge or corner to resize, drag outside to pick again;
+   - arrow keys move by 1 px (Shift: 10 px), Ctrl+arrows resize;
+   - **− N fps +** (or the − / + keys) sets the frame rate: 2 · 4 · 5 · 8 · 10 · 12 · 15 · 20 · 24 · 30. It is remembered.
+5. **● Record** (or Enter) starts. A red border means recording; the border and the stop bar are outside the region and never appear in the clip. Stop with **F9** or **■ Stop**.
 
-파일은 `사진\screen2webp`에 생긴다(환경설정에서 이미지 · 동영상 따로 바꿀 수 있다): 녹화는 `rec-날짜-시각.webp`, 이미지는 `img-날짜-시각.webp`. 터미널에서 띄우면 길이 · 프레임 수 · 크기 · 용량이 한 줄로 나온다.
+<p>
+<img src="docs/pick.en.png" width="49%" alt="The picker: mode bar on top, the region with handles, and the record bar">
+<img src="docs/record.en.png" width="49%" alt="Recording: red border around the region and the stop bar below it">
+</p>
 
-## 이미지 한 장
+Files go to `Pictures\screen2webp` (changeable per kind in the settings): `rec-date-time.webp` for clips, `img-date-time.webp` for stills. When started from a terminal, one line reports duration, frames, dimensions and size.
 
-- 픽셀 그대로다. 줄이지 않고(`--max-width`를 따르지 않는다) 화질 손실도 없다. 마우스 커서는 찍히지 않는다.
-- 무손실 webp는 같은 화면의 PNG보다 30%쯤 작다(1920x1080 화면이 367KB · 0.7초, PNG로는 616KB). PNG가 필요하면 저장할 곳을 `.png`로 준다: `screen2webp shot.png --image`.
-- 클립보드에는 그림으로 들어간다(파일이 아니다). 프로그램이 끝난 뒤에도 남는다.
-- 고친 뒤에 찍는 단계는 없다. 자리가 어긋났으면 다시 띄워 고른다(고르는 도중에 동영상 · 이미지를 바꾸면 골라 둔 영역은 버리고 처음부터 고른다).
-- `--image`를 주고 띄우면 고르는 화면이 **이미지**를 고른 채로 뜬다. `--image --last` · `--image --region X,Y,W,H`는 고르는 화면 없이 바로 찍는다.
+## Still images
 
-## 환경설정 · 백그라운드 상주
+- Pixel-exact: no scaling (`--max-width` does not apply), no quality loss, no mouse cursor.
+- Lossless WebP is about 30% smaller than the PNG of the same screen (a 1920×1080 desktop: 367 KB vs 616 KB). Give a `.png` path if you need PNG: `screen2webp shot.png --image`.
+- The clipboard holds the picture itself, not a file, and keeps it after the program exits.
+- There is no adjust step for images. If the region is off, pick again.
+- `--image` opens the picker with **Image** selected. `--image --last` and `--image --region X,Y,W,H` capture immediately without the picker.
 
-고르는 화면의 톱니바퀴, 트레이 아이콘의 메뉴, 또는 `screen2webp --settings`로 환경설정 창을 띄운다.
+## Settings and tray
 
-- **이미지 저장 폴더 · 동영상 저장 폴더**: **바꾸기**로 폴더를 고른다. **기본값**은 `사진\screen2webp`로 되돌린다. 명령줄에서 저장할 곳을 직접 주면 그쪽이 먼저다.
-- **끝나면 폴더 열기**: 찍은 뒤 탐색기로 저장한 폴더를 열고 그 파일을 보여 줄지를 **이미지 · 동영상 따로** 정한다(처음에는 둘 다 켜져 있다). 이미지를 찍자마자 다른 창에 붙여 넣을 거라면 이미지 쪽을 꺼 두면 탐색기가 앞을 가로채지 않는다. `--no-open`을 주면 켜 두었어도 열지 않는다.
-- **백그라운드에 상주**: 켜고 저장하면 트레이(작업 표시줄 오른쪽)에 아이콘(어두운 바탕에 흰 모서리 넷과 빨간 점)이 생기고 단축키를 듣기 시작한다. 끄고 저장하면 끝난다.
-- **이미지 단축키 · 동영상 단축키**: 칸을 누른 뒤 쓸 키를 누른다(기본 Ctrl+Shift+F10 · Ctrl+Shift+F9). 글자 · 숫자는 Ctrl이나 Alt와 함께여야 하고, F1~F24는 혼자도 된다. F9는 녹화를 멈추는 키라 쓸 수 없다. **지우기**를 누르면 그 단축키를 쓰지 않는다. 받는 도중의 Esc는 그만두기.
-- **저장**(Enter)을 눌러야 바뀐다. **취소**(Esc)나 창을 닫으면 그대로다.
+<p>
+<img src="docs/settings-light.en.png" width="49%" alt="Settings window, light theme">
+<img src="docs/settings-dark.en.png" width="49%" alt="Settings window, dark theme">
+</p>
 
-상주 중에는:
+Open the settings from the gear on the picker bar, from the tray menu, or with `screen2webp --settings`.
 
-- 단축키를 누르면 고르는 화면이 뜬다(이미지 단축키는 이미지를 고른 채로). 그 뒤는 더블클릭해서 띄웠을 때와 같다.
-- 트레이 아이콘을 누르면 고르는 화면, 오른쪽 버튼을 누르면 메뉴(동영상 녹화 · 이미지 캡처 · 환경설정 · 종료)가 뜬다.
-- 찍고 나면 화면 구석에 알림이 뜬다(파일 이름 · 크기 · 폴더). 알림을 누르면 탐색기가 그 파일을 보여 준다. 오류도 알림으로 뜬다. **끝나면 폴더 열기**를 켜 둔 쪽은 알림과 함께 탐색기도 바로 뜬다.
-- 단축키를 다른 프로그램이 이미 쓰고 있으면 시작할 때 알림으로 알린다. 환경설정에서 다른 키로 바꾼다.
-- 상주를 켜 두었으면, 상주 프로그램이 꺼져 있어도 고르는 화면을 한 번 띄우면 다시 상주한다. Windows를 켤 때부터 상주시키려면 `screen2webp.exe --tray`의 바로가기를 시작프로그램 폴더(`shell:startup`)에 넣는다.
+- **Image folder** and **Video folder**: where each kind is saved. **Change** picks a folder; **Default** goes back to `Pictures\screen2webp`. A path given on the command line wins.
+- **Open folder when done**, separately for images and videos. Turn it off for images if you paste right after capturing, so Explorer does not take focus. `--no-open` always suppresses it.
+- **Stay in the background**: adds a tray icon and listens for the shortcuts.
+- **Image shortcut** and **Video shortcut** (default Ctrl+Shift+F10 and Ctrl+Shift+F9): click the field, then press the keys. Letters and digits need Ctrl or Alt; F1–F24 work alone. F9 alone is reserved for stopping a recording. **Clear** turns a shortcut off.
+- **Theme**: **Auto** follows the Windows app mode, or choose **Light** or **Dark**. It colors this window only — the picker and the recording bars are always dark.
+- **Language**: **Auto** (Korean on a Korean Windows, English everywhere else), **한국어** or **English**. It applies to whatever you open after saving; a copy already staying in the tray restarts itself to pick it up.
+- Nothing changes until **Save** (Enter). **Cancel** (Esc) or closing the window leaves everything as it was.
 
-설정은 `~/.screen2webp-settings.json`에 적힌다.
+While it stays in the tray:
 
-## 자주 쓰는 옵션
+- a shortcut opens the picker (the image shortcut opens it with **Image** selected);
+- clicking the tray icon opens the picker; right-clicking shows a menu (record video · capture image · settings · quit);
+- a notification shows the file name, size and folder when a capture finishes — click it to reveal the file. Errors show up there too;
+- if another program already owns a shortcut, a notification says so at startup.
 
-| 옵션 | 하는 일 | 기본 |
+To start it with Windows, put a shortcut to `screen2webp.exe --tray` in the Startup folder (`shell:startup`).
+
+Settings live in `~/.screen2webp-settings.json`. The environment variable `SCREEN2WEBP_LANG` (`en` or `ko`) overrides the language setting — handy for scripts (PowerShell: `$env:SCREEN2WEBP_LANG = 'en'`).
+
+## Options
+
+| Option | What it does | Default |
 |---|---|---|
-| `<파일이나 폴더>` | 저장할 곳(`.webp`, 이미지는 `.png`도) | 환경설정의 폴더(정하지 않았으면 `사진\screen2webp`) |
-| `--image` | 녹화하지 않고 이미지 한 장을 찍는다(무손실, 클립보드에도 복사) | |
-| `--last` | 지난번에 고른 영역을 그대로 쓴다(고르는 화면 없이 바로 녹화) | |
-| `--region X,Y,W,H` | 영역을 숫자로 준다(고르는 화면 없이 바로 녹화) | |
-| `--seconds N` | N초 뒤에 저절로 멈춘다 | 직접 멈출 때까지 |
-| `--key ctrl+alt+r` | 정지 단축키 | F9 |
-| `--max-width N` | 가로가 N보다 넓으면 줄여서 저장(0 = 그대로) | 920 |
-| `--max-still N` | 가만히 있는 구간을 N초로 줄인다 | 0 (실제 시간 그대로) |
-| `--fps N` | 1초에 화면을 최대 몇 번 볼지. 고르는 화면에서는 녹화 띠에 이 값이 먼저 보인다(안 주면 지난번에 띠에서 고른 값) | 8 |
-| `--quality N` | 화질 0~100 | 78 |
-| `--lead N` / `--tail N` | 첫 화면 길이의 상한 / 마지막 화면에서 멈춰 있는 시간 | 0.8 / 2.5 |
-| `--no-cursor` / `--no-clicks` | 커서 / 누르는 동안의 빨간 고리를 그리지 않는다 | 그린다 |
-| `--frames` | 프레임을 PNG로도 남긴다(확인용) | |
-| `--no-ui` | 테두리 · 정지 띠 없이(`--region` · `--seconds`와 함께, 스크립트에서 부를 때) | |
-| `--no-open` | 끝난 뒤 탐색기를 열지 않는다(환경설정에서 열기로 해 두었어도) | 환경설정을 따른다(이미지 · 동영상 따로) |
-| `--settings` | 환경설정 창을 띄운다 | |
-| `--tray` | 백그라운드에 상주한다(트레이 아이콘 · 환경설정의 단축키) | |
+| `<file or folder>` | Where to save (`.webp`; `.png` also works for images) | the folder from the settings, or `Pictures\screen2webp` |
+| `--image` | Capture one lossless image instead of recording; also copied to the clipboard | |
+| `--last` | Reuse the last region, no picker | |
+| `--region X,Y,W,H` | Give the region in screen pixels, no picker | |
+| `--seconds N` | Stop by itself after N seconds | until you stop it |
+| `--key ctrl+alt+r` | Stop hotkey | F9 |
+| `--max-width N` | Scale down if wider than N (0 = never) | 920 |
+| `--max-still N` | Shorten idle stretches to N seconds | 0 (real time) |
+| `--fps N` | How many times a second the screen is checked, at most | 8, or the value last chosen in the picker |
+| `--quality N` | Quality 0–100 | 78 |
+| `--lead N` / `--tail N` | Cap on how long the first frame is shown / how long the last frame is held | 0.8 / 2.5 |
+| `--no-cursor` / `--no-clicks` | Do not draw the cursor / the red ring while a button is held | drawn |
+| `--frames` | Also keep the frames as PNG (for checking) | |
+| `--no-ui` | No border or stop bar (with `--region` and `--seconds`, for scripts) | |
+| `--no-open` | Do not open Explorer afterwards | follows the settings |
+| `--settings` | Open the settings window | |
+| `--tray` | Stay in the background (tray icon and hotkeys) | |
 
-## 용량이 작게 나오는 까닭
+## Good to know
 
-- 화면이 바뀐 순간에만 프레임을 남긴다. 그대로인 동안은 앞 프레임의 길이만 늘어난다.
-- 프레임마다 찍은 시각을 적어 두고 그 간격을 프레임 길이로 쓴다. 그래서 재생 속도는 실제 속도와 같다.
-- 같은 자리를 픽셀 그대로 찍어 배경이 완전히 같으므로, webp가 프레임 사이에 바뀐 부분만 저장한다(libwebp의 `minimize_size`).
+- The cursor is not part of a screen capture, so an arrow is drawn in. The real cursor shape (hand, I-beam) is not reproduced.
+- The stop bar goes below the region, or above → right → left → another monitor when there is no room. If the region covers every monitor, there is no bar and F9 is the only way to stop.
+- A region that reaches off-screen is clipped to the visible part. If `--last` points entirely off-screen after a monitor change, it refuses to start and says so.
+- Moments when the screen cannot be captured (lock screen and the like) are skipped; recording continues afterwards.
+- On a scaled monitor the physical pixels are captured (text is 1.5× at 150%). Clips wider than 920 px are scaled down unless `--max-width 0`.
+- If another program owns F9 as a global hotkey, the stop button loses its `(F9)` label. Use the button or pick another key with `--key`.
+- Being a windowless program, it returns the prompt immediately when started from a terminal. To wait for it in a script, read its output (`screen2webp.exe … | Out-Host`, or `subprocess.run` in Python).
+- Parallel encoding uses more memory (about 300–340 MB at peak for 920×900 on 16 threads).
 
-그래서 용량을 정하는 것은 길이가 아니라 **얼마나 넓은 면적이 얼마나 자주 바뀌느냐**다.
+## License
 
-- 작게 나오는 것: 버튼 누르기, 메뉴 펼치기, 글자 입력, 진행 막대.
-- 커지는 것: 스크롤, 창 옮기기, 큰 그림이 통째로 바뀌는 장면, 동영상. 이런 장면은 영역을 좁히거나 `--fps`를 낮춘다.
-
-참고로 잰 값(920x900 영역): 버튼을 눌러 창이 열리고 닫히는 15초가 약 600KB, 그림 한 장이 생성되는 8초가 약 480KB, 그림 세 장이 바뀌는 28초가 약 500KB, 419x546에서 체크하고 버튼을 누르는 8초가 85KB.
-
-## 알아 둘 것
-
-- 커서는 화면에서 찍히지 않아서 화살표를 직접 그려 넣는다. 실제 커서 모양(손가락, I자)은 반영되지 않는다.
-- 묶는 시간은 프레임 수에 비례하지만 짧다. 프레임을 여러 코어에 나눠 묶어서, 920x900에서 화면이 크게 바뀌는 300프레임이 1.5초쯤 걸린다(8코어 16스레드에서 잰 값).
-- 정지 띠는 영역의 아래에 뜨고, 자리가 없으면 위 → 오른쪽 → 왼쪽 → 옆 모니터 순으로 옮겨 간다. 영역이 모니터를 전부 덮으면 띠 없이 F9로만 멈춘다.
-- 모니터 밖으로 나간 영역은 화면에 걸친 부분만 찍는다. `--last`로 불러온 영역이 지금의 모니터 구성에서 화면 밖이면 시작하지 않고 알린다.
-- 화면을 못 찍는 순간(화면 잠금 등)은 건너뛰고, 풀리면 이어서 찍는다. 그 사이는 앞 화면이 길게 이어진다(`--max-still`로 줄일 수 있다).
-- 배율이 100%가 아닌 모니터에서는 화면 픽셀이 그대로 찍힌다(150%면 글자가 1.5배). 가로가 920을 넘으면 줄여서 저장한다.
-- F9를 다른 프로그램이 전역 단축키로 쓰고 있으면 정지 버튼에서 `(F9)`가 빠진다. 그때는 버튼으로 멈추거나 `--key`로 바꾼다.
-- 창이 없는 프로그램이라, 터미널에서 띄우면 끝나기를 기다리지 않고 프롬프트가 먼저 돌아온다. 스크립트에서 끝날 때까지 기다리려면 출력을 받는다(`screen2webp.exe … | Out-Host`, 파이썬의 `subprocess.run`).
-
-## 라이선스
-
-MIT. [LICENSE](LICENSE)를 본다.
+MIT — see [LICENSE](LICENSE).
