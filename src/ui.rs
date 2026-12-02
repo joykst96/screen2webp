@@ -15,14 +15,13 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use crate::capture::{self, Recording, Shared};
 use crate::encode::{self, Info};
 use crate::geom::{self, Monitor, Rect};
+use crate::lang;
 use crate::win::{self, rgb, wide};
 
 const T: i32 = 3; // 테두리 두께
 pub(crate) const BG: COLORREF = rgb(0x20, 0x21, 0x24);
 pub(crate) const GRAY: COLORREF = rgb(0x3c, 0x40, 0x43);
 const WHITE: COLORREF = rgb(255, 255, 255);
-/// 띠의 크기는 글자가 가장 길 때로 재서 못 박는다. 짧은 글자로 재면 시간 · 프레임 수가 붙으면서 넓어져 영역 안으로 들어간다(찍힌다)
-const WIDEST: &str = "● 녹화 중  9999.9초 · 99999프레임";
 
 /// "F9", "ctrl+alt+r" → (조합 키, 가상 키 코드)
 pub fn parse_key(text: &str) -> Result<(u32, u32), String> {
@@ -45,12 +44,12 @@ pub fn parse_key(text: &str) -> Result<(u32, u32), String> {
                 match (n, c) {
                     (Some(n), _) => vk = Some(0x70 + n - 1),
                     (None, Some(c)) => vk = Some(c.to_ascii_uppercase() as u32),
-                    _ => return Err(format!("모르는 키: {p} (예: F9, ctrl+alt+r)")),
+                    _ => return Err(lang::err_unknown_key(p)),
                 }
             }
         }
     }
-    vk.map(|v| (mods, v)).ok_or_else(|| format!("키가 없습니다: {text}"))
+    vk.map(|v| (mods, v)).ok_or_else(|| lang::err_missing_key(text))
 }
 
 /// parse_key의 반대: (조합 키, 가상 키 코드) → "ctrl+shift+f9". parse_key가 모르는 키면 None
@@ -140,7 +139,7 @@ unsafe extern "system" fn bar_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
                 win::draw_text(mem, st.bold, &st.stop_text, r, WHITE, true);
             }
             win::fill(mem, &st.r_cancel, GRAY);
-            win::draw_text(mem, st.plain, "취소", &st.r_cancel, WHITE, true);
+            win::draw_text(mem, st.plain, lang::cancel(), &st.r_cancel, WHITE, true);
             BitBlt(hdc, 0, 0, rc.right, rc.bottom, mem, 0, 0, SRCCOPY);
             SelectObject(mem, old);
             DeleteObject(bmp);
@@ -191,7 +190,7 @@ unsafe fn tick(hwnd: HWND, st: &mut State) {
         }
         Phase::Rec(h) => {
             let el = st.shared.started.lock().unwrap().map_or(0.0, |t| t.elapsed().as_secs_f64());
-            set_label(hwnd, st, format!("● 녹화 중  {:4.1}초 · {}프레임", el, st.shared.frames.load(Relaxed)));
+            set_label(hwnd, st, lang::rec_label(el, st.shared.frames.load(Relaxed)));
             if st.seconds > 0.0 && el >= st.seconds {
                 st.shared.stop.store(true, Relaxed);
             }
@@ -210,26 +209,26 @@ unsafe fn tick(hwnd: HWND, st: &mut State) {
                     return PostQuitMessage(0);
                 }
                 Err(_) => {
-                    st.result = Some(Err("찍는 도중에 멈췄습니다.".into()));
+                    st.result = Some(Err(lang::err_capture_died().into()));
                     return PostQuitMessage(0);
                 }
             };
             st.missed = rec.missed;
             let n = rec.frames.len();
             st.r_stop = None;
-            set_label(hwnd, st, format!("묶는 중…  0/{n}"));
+            set_label(hwnd, st, lang::encoding(0, n));
             InvalidateRect(hwnd, null(), 0);
             let (out, opts, progress, stop) = (st.out.clone(), st.opts.take().unwrap(), st.progress.clone(), st.stop_save.clone());
             st.phase = Phase::Save(std::thread::spawn(move || encode::save(&rec, &out, &opts, &progress, &stop)), n);
         }
         Phase::Save(h, n) => {
-            set_label(hwnd, st, format!("묶는 중…  {}/{n}", st.progress.load(Relaxed)));
+            set_label(hwnd, st, lang::encoding(st.progress.load(Relaxed), n));
             if !h.is_finished() {
                 st.phase = Phase::Save(h, n);
                 return;
             }
             if !st.cancel {
-                st.result = Some(h.join().unwrap_or_else(|_| Err("묶는 도중에 멈췄습니다.".into())));
+                st.result = Some(h.join().unwrap_or_else(|_| Err(lang::err_encode_died().into())));
             }
             PostQuitMessage(0);
         }
@@ -245,13 +244,14 @@ struct BarLayout {
     cancel: Rect,
 }
 
-/// 정지 띠 안의 자리: 녹화 중 글자 · 정지 · 취소. 글자 자리는 가장 길 때(WIDEST)로 잡는다
+/// 정지 띠 안의 자리: 녹화 중 글자 · 정지 · 취소. 띠의 크기는 글자가 가장 길 때(lang::rec_widest — 지금 언어의 것)로
+/// 재서 못 박는다. 짧은 글자로 재면 시간 · 프레임 수가 붙으면서 넓어져 영역 안으로 들어간다(찍힌다)
 fn bar_layout(hdc: HDC, bold: HFONT, plain: HFONT, scale: f64, stop_text: &str) -> BarLayout {
     let px = |v: f64| (v * scale).round() as i32;
-    let (lw, lh) = win::text_size(hdc, bold, WIDEST);
+    let (lw, lh) = win::text_size(hdc, bold, &lang::rec_widest());
     let bh = lh + px(14.0);
     let (sw, _) = win::text_size(hdc, bold, stop_text);
-    let (cw, _) = win::text_size(hdc, plain, "취소");
+    let (cw, _) = win::text_size(hdc, plain, lang::cancel());
     let label = Rect::new(px(10.0), 0, lw, bh);
     let stop = Rect::new(label.right() + px(10.0), px(5.0), sw + px(22.0), bh - px(10.0));
     let cancel = Rect::new(stop.right() + px(6.0), px(5.0), cw + px(18.0), bh - px(10.0));
@@ -274,7 +274,7 @@ pub fn record(cap: capture::Options, key: &str, seconds: f64, mons: &[Monitor], 
         let (bold, plain) = (win::font(10.0, true, scale), win::font(10.0, false, scale));
         let bar = popup("screen2webp.bar", Rect::new(0, 0, 10, 10));
         let hot = RegisterHotKey(bar, 1, mods | MOD_NOREPEAT, vk) != 0;
-        let stop_text = if hot { format!("■ 정지 ({})", key.to_uppercase()) } else { "■ 정지".to_string() };
+        let stop_text = if hot { lang::stop_with(&key.to_uppercase()) } else { lang::stop().to_string() };
         // 띠의 크기를 잰다
         let hdc = GetDC(null_mut());
         let BarLayout { size: (bw, bh), label: r_label, stop: r_stop, cancel: r_cancel } = bar_layout(hdc, bold, plain, scale, &stop_text);
@@ -288,10 +288,10 @@ pub fn record(cap: capture::Options, key: &str, seconds: f64, mons: &[Monitor], 
         };
         match spot {
             // 영역이 모니터를 전부 덮었다 — 띠를 띄울 자리가 없다(찍히면 안 된다)
-            None if !hot && !(seconds > 0.0) => return fail(format!("단축키 {}를 다른 프로그램이 쓰고 있고, 영역이 화면을 다 덮어 정지 버튼을 띄울 자리도 없습니다. --key로 다른 단축키를 주거나 영역을 줄이세요.", key.to_uppercase())),
-            None if hot => crate::say(&format!("정지 버튼을 띄울 자리가 없습니다. {}로 멈추세요.", key.to_uppercase())),
-            None => crate::say(&format!("정지 버튼을 띄울 자리가 없고 단축키 {}도 쓸 수 없습니다. {seconds}초 뒤에 멈춥니다.", key.to_uppercase())),
-            Some(_) if !hot => crate::say(&format!("단축키 {}를 다른 프로그램이 쓰고 있습니다. 정지 버튼으로 멈추세요.", key.to_uppercase())),
+            None if !hot && !(seconds > 0.0) => return fail(lang::err_cannot_stop(&key.to_uppercase())),
+            None if hot => crate::say(&lang::no_room_key(&key.to_uppercase())),
+            None => crate::say(&lang::no_room_timed(&key.to_uppercase(), seconds)),
+            Some(_) if !hot => crate::say(&lang::key_taken(&key.to_uppercase())),
             Some(_) => {}
         }
 
@@ -306,7 +306,7 @@ pub fn record(cap: capture::Options, key: &str, seconds: f64, mons: &[Monitor], 
             phase: Phase::Wait,
             opened: Instant::now(),
             borders: borders.clone(),
-            label: "● 녹화 중".into(),
+            label: lang::recording().into(),
             stop_text,
             r_label,
             r_stop: Some(r_stop),
@@ -391,6 +391,30 @@ mod tests {
             assert_eq!(bar_layout(hdc, bold, plain, 1.0, "■ 정지 (F9)").size, (394, 31));
             // 단축키를 못 잡았을 때
             assert_eq!(bar_layout(hdc, bold, plain, 1.0, "■ 정지").size, (364, 31));
+            // 띠에 뜨는 글자가 그 글자 그대로다
+            assert_eq!((lang::stop_with("F9"), lang::stop(), lang::cancel()), ("■ 정지 (F9)".to_string(), "■ 정지", "취소"));
+        });
+    }
+
+    /// 어느 언어에서나 띠에 뜨는 글자가 제자리에 다 들어간다 — 띠는 그 언어의 가장 긴 글자로 잰다
+    #[test]
+    fn bar_fits_its_text_in_both_languages() {
+        with_fonts(|hdc, bold, plain| {
+            for l in [lang::Lang::Ko, lang::Lang::En] {
+                lang::with(l, || {
+                    for stop in [lang::stop_with("F9"), lang::stop_with("CTRL+ALT+SHIFT+F12"), lang::stop().to_string()] {
+                        let b = bar_layout(hdc, bold, plain, 1.0, &stop);
+                        // 시간 · 프레임 수가 붙어도, 묶는 중으로 바뀌어도 글자 자리를 넘지 않는다
+                        for label in [lang::recording().to_string(), lang::rec_label(0.0, 0), lang::rec_label(123.4, 1), lang::rec_label(9999.9, 99999), lang::encoding(0, 99999), lang::encoding(99999, 99999)] {
+                            assert!(win::text_size(hdc, bold, &label).0 <= b.label.w, "{l:?} {label}");
+                        }
+                        assert!(win::text_size(hdc, bold, &stop).0 < b.stop.w, "{l:?} {stop}");
+                        assert!(win::text_size(hdc, plain, lang::cancel()).0 < b.cancel.w, "{l:?}");
+                        // 자리가 겹치지 않고 띠 안에 있다
+                        assert!(b.label.right() <= b.stop.x && b.stop.right() <= b.cancel.x && b.cancel.right() < b.size.0, "{l:?} {stop}");
+                    }
+                });
+            }
         });
     }
 }

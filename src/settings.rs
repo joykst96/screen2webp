@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 use serde_json::{json, Value};
 
+use crate::lang;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     /// 이미지를 저장할 폴더. 비어 있으면 기본(사진\screen2webp)
@@ -40,6 +42,12 @@ pub fn path() -> PathBuf {
 /// 저장 폴더를 정하지 않았을 때의 폴더
 pub fn default_dir() -> PathBuf {
     home().join("Pictures").join("screen2webp")
+}
+
+/// 설정 파일의 글자에서 언어 값(`"lang"`: "auto" · "ko" · "en")을 읽는다. 없거나 글자가 아니면 None.
+/// 환경설정 창에는 언어를 고르는 줄이 없다 — 파일에 손으로 적는 값이라 Settings에 두지 않고 따로 읽는다(lang.rs가 쓴다)
+pub fn lang_value(text: &str) -> Option<String> {
+    serde_json::from_str::<Value>(text).ok()?.get("lang")?.as_str().map(str::to_string)
 }
 
 impl Settings {
@@ -91,8 +99,18 @@ impl Settings {
         s
     }
 
+    fn value(&self) -> Value {
+        json!({ "image_dir": self.image_dir, "video_dir": self.video_dir, "tray": self.tray, "key_video": self.key_video, "key_image": self.key_image, "open_image": self.open_image, "open_video": self.open_video })
+    }
+
     pub fn to_json(&self) -> String {
-        let v = json!({ "image_dir": self.image_dir, "video_dir": self.video_dir, "tray": self.tray, "key_video": self.key_video, "key_image": self.key_image, "open_image": self.open_image, "open_video": self.open_video });
+        serde_json::to_string_pretty(&self.value()).unwrap_or_default()
+    }
+
+    /// 파일에 적혀 있던 언어 값(kept_lang)을 그대로 다시 적은 것
+    fn to_json_with(&self, kept_lang: &str) -> String {
+        let mut v = self.value();
+        v["lang"] = json!(kept_lang);
         serde_json::to_string_pretty(&v).unwrap_or_default()
     }
 
@@ -101,8 +119,14 @@ impl Settings {
     }
 
     pub fn save(&self) -> Result<(), String> {
-        let p = path();
-        std::fs::write(&p, self.to_json()).map_err(|e| format!("설정을 저장하지 못했습니다. {}: {e}", p.display()))
+        self.save_to(&path())
+    }
+
+    fn save_to(&self, p: &std::path::Path) -> Result<(), String> {
+        // 환경설정 창에 없는 값(언어)은 파일에 적혀 있던 대로 둔다 — 창에서 저장한다고 지워지면 안 된다
+        let kept = std::fs::read_to_string(p).ok().and_then(|t| lang_value(&t));
+        let text = kept.map_or_else(|| self.to_json(), |l| self.to_json_with(&l));
+        std::fs::write(p, text).map_err(|e| lang::err_save_settings(p.display(), e))
     }
 }
 
@@ -134,5 +158,41 @@ mod tests {
         let s = Settings { image_dir: r"D:\shots".into(), video_dir: "  ".into(), ..Settings::default() };
         assert_eq!(s.dir(true), PathBuf::from(r"D:\shots"));
         assert_eq!(s.dir(false), default_dir());
+    }
+
+    #[test]
+    fn language_value() {
+        assert_eq!(lang_value(r#"{"lang": "en", "tray": true}"#).as_deref(), Some("en"));
+        assert_eq!(lang_value(r#"{"lang": "auto"}"#).as_deref(), Some("auto"));
+        assert_eq!(lang_value(r#"{"tray": true}"#), None);
+        assert_eq!(lang_value(r#"{"lang": 3}"#), None);
+        assert_eq!(lang_value("{"), None);
+        // 언어 값이 있어도 다른 값은 그대로 읽는다
+        assert_eq!(Settings::parse(r#"{"lang": "en", "tray": true}"#), Settings { tray: true, ..Settings::default() });
+        // 언어 값은 저장할 때 적혀 있던 것만 다시 적는다 — 없던 파일에는 생기지 않는다
+        let s = Settings::default();
+        assert!(!s.to_json().contains("lang"));
+        assert_eq!(lang_value(&s.to_json_with("en")).as_deref(), Some("en"));
+        assert_eq!(Settings::parse(&s.to_json_with("en")), s);
+    }
+
+    #[test]
+    fn saving_keeps_language_value() {
+        // 환경설정 창에서 저장해도 파일에 손으로 적어 둔 언어 값이 남는다
+        let p = std::env::temp_dir().join(format!("screen2webp-test-{}-settings.json", std::process::id()));
+        std::fs::write(&p, r#"{"lang": "en", "tray": false}"#).unwrap();
+        let s = Settings { tray: true, key_image: "ctrl+f7".into(), ..Settings::default() };
+        s.save_to(&p).unwrap();
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert_eq!(lang_value(&text).as_deref(), Some("en"));
+        assert_eq!(Settings::parse(&text), s);
+        // 언어 값이 없던 파일에는 생기지 않는다
+        std::fs::write(&p, "{}").unwrap();
+        s.save_to(&p).unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), s.to_json());
+        let _ = std::fs::remove_file(&p);
+        // 못 쓰면 문구 하나로 알린다
+        let bad = std::env::temp_dir().join("screen2webp-no-such-dir").join("x.json");
+        assert!(s.save_to(&bad).unwrap_err().starts_with("설정을 저장하지 못했습니다. "));
     }
 }

@@ -9,6 +9,7 @@
 mod capture;
 mod encode;
 mod geom;
+mod lang;
 mod pick;
 mod prefs;
 mod settings;
@@ -26,92 +27,73 @@ use clap::{CommandFactory, FromArgMatches, Parser};
 use geom::Rect;
 use settings::Settings;
 
-const HELP: &str = "\
-{about}
-
-쓰는 법: {usage}
-
-{all-args}
-
-예:
-  screen2webp                                   동영상 · 이미지를 고르고 영역을 고른다(녹화는 F9로 정지)
-  screen2webp --last                            지난번에 고른 영역 그대로
-  screen2webp --region 100,100,920,600 --seconds 8   화면 조작 없이 8초
-  screen2webp --image --last                    지난 영역을 이미지 한 장으로(무손실, 클립보드에도 복사)
-  screen2webp --settings                        환경설정(저장할 폴더 · 백그라운드 상주 · 단축키)";
-
+// 옵션마다의 안내 글자 · 값의 이름 · 안내의 틀은 여기 적지 않는다. lang.rs에 두 언어로 있고(lang::ARGS 등),
+// command()가 지금 언어의 것을 입힌다. 옵션을 더하면 lang::ARGS에도 더한다(시험이 본다).
+// 주석을 `///`로 달면 clap이 그것을 안내 글자로 읽으니 `//`로 단다
 #[derive(Parser)]
-#[command(name = "screen2webp", about = "화면의 한 영역을 작은 움직이는 webp로 녹화한다. 이미지 한 장(무손실)도 찍는다.", help_template = HELP, disable_help_flag = true, next_help_heading = "옵션")]
+#[command(name = "screen2webp", disable_help_flag = true)]
 struct Args {
-    /// 저장할 파일(.webp, 이미지는 .png도)이나 폴더. 기본: 사진\screen2webp\rec-날짜-시각.webp(이미지는 img-)
-    #[arg(help_heading = "저장할 곳")]
+    // 저장할 파일이나 폴더
     out: Option<PathBuf>,
-    /// 녹화하지 않고 이미지 한 장을 찍는다(무손실, 줄이지 않는다). 저장하면서 클립보드에도 복사한다
     #[arg(long)]
     image: bool,
-    /// X,Y,W,H (화면 픽셀). 주면 영역을 고르는 화면을 건너뛴다
-    #[arg(long, allow_hyphen_values = true, value_name = "X,Y,W,H")]
+    #[arg(long, allow_hyphen_values = true)]
     region: Option<String>,
-    /// 지난번에 고른 영역을 그대로 쓴다
     #[arg(long)]
     last: bool,
-    /// 이 시간이 지나면 저절로 멈춘다(0 = 직접 멈출 때까지)
-    #[arg(long, default_value_t = 0.0, value_name = "초")]
+    #[arg(long, default_value_t = 0.0)]
     seconds: f64,
-    /// 정지 단축키 (예: ctrl+alt+r)
-    #[arg(long, default_value = "F9", value_name = "키")]
+    #[arg(long, default_value = "F9")]
     key: String,
-    /// 1초에 최대 몇 번 화면을 볼지. 바뀐 순간만 남으므로 올려도 가만히 있는 화면의 용량은 늘지 않는다
-    #[arg(long, default_value_t = 8.0, value_name = "N")]
+    #[arg(long, default_value_t = 8.0)]
     fps: f64,
-    /// 가로가 이보다 넓으면 줄여서 저장 (0 = 줄이지 않음)
-    #[arg(long, default_value_t = 920, value_name = "N")]
+    #[arg(long, default_value_t = 920)]
     max_width: u32,
-    /// 화질 0~100
-    #[arg(long, default_value_t = 78.0, value_name = "N")]
+    #[arg(long, default_value_t = 78.0)]
     quality: f32,
-    /// 첫 화면을 보여 주는 시간의 상한, 초
-    #[arg(long, default_value_t = 0.8, value_name = "초")]
+    #[arg(long, default_value_t = 0.8)]
     lead: f64,
-    /// 마지막 화면에서 멈춰 있는 시간, 초
-    #[arg(long, default_value_t = 2.5, value_name = "초")]
+    #[arg(long, default_value_t = 2.5)]
     tail: f64,
-    /// 가만히 있는 구간을 이 시간으로 줄인다, 초 (0 = 실제 시간 그대로)
-    #[arg(long, default_value_t = 0.0, value_name = "초")]
+    #[arg(long, default_value_t = 0.0)]
     max_still: f64,
-    /// 마우스 커서를 그리지 않는다
     #[arg(long)]
     no_cursor: bool,
-    /// 누르는 동안의 빨간 고리를 그리지 않는다
     #[arg(long)]
     no_clicks: bool,
-    /// 프레임을 PNG로도 남긴다(확인용, <파일 이름>-frames 폴더)
     #[arg(long)]
     frames: bool,
-    /// 테두리와 정지 버튼을 띄우지 않는다(--region과 --seconds가 있어야 한다)
     #[arg(long)]
     no_ui: bool,
-    /// 끝난 뒤 탐색기로 파일을 보여 주지 않는다(환경설정에서 열기로 해 두었어도)
     #[arg(long)]
     no_open: bool,
-    /// 환경설정 창을 띄운다(저장할 폴더 · 백그라운드 상주 · 단축키)
     #[arg(long)]
     settings: bool,
-    /// 백그라운드에 상주한다(트레이 아이콘 · 환경설정에서 정한 단축키)
     #[arg(long)]
     tray: bool,
-    /// 이 안내를 보여 준다
     #[arg(long, short, action = clap::ArgAction::Help)]
     help: Option<bool>,
-    /// (시험용) 프레임 PNG 폴더를 다시 묶는다 — Pillow로 묶은 것과 결과를 견줄 때
-    #[arg(long, hide = true, value_name = "폴더")]
+    // 아래 셋은 시험용(안내에 나오지 않는다)
+    #[arg(long, hide = true)]
     encode_frames: Option<PathBuf>,
-    /// (시험용) 묶는 일꾼 수(0 = 코어 수만큼, 1 = 한 줄로 — Pillow와 같은 파일이 나온다)
-    #[arg(long, hide = true, default_value_t = 0, value_name = "N")]
+    #[arg(long, hide = true, default_value_t = 0)]
     jobs: usize,
-    /// (시험용) --region을 한 번 찍어 PNG로 남긴다
-    #[arg(long, hide = true, value_name = "파일")]
+    #[arg(long, hide = true)]
     grab_png: Option<PathBuf>,
+}
+
+/// 명령줄 정의에 지금 언어의 글자(안내의 틀 · 옵션마다의 안내 · 값의 이름)를 입힌다
+fn command() -> clap::Command {
+    Args::command().about(lang::about()).help_template(lang::help_template()).mut_args(|a| {
+        let id = a.get_id().as_str().to_string();
+        let Some((_, value, help)) = lang::ARGS.iter().find(|t| t.0 == id) else { return a };
+        let a = a.help(lang::of(*help)).help_heading(if id == "out" { lang::heading_out() } else { lang::heading_options() });
+        if value[0].is_empty() {
+            a
+        } else {
+            a.value_name(lang::of(*value))
+        }
+    })
 }
 
 pub(crate) fn say(s: &str) {
@@ -172,7 +154,7 @@ fn opens(no_open: bool, image: bool, set: &Settings) -> bool {
 /// fps_given: --fps를 명령줄에 직접 주었는가(주었으면 고르는 화면이 지난번 값 대신 그 값에서 시작한다)
 fn run(a: Args, fps_given: bool) -> Result<(), String> {
     if !(a.fps > 0.0) {
-        return Err("--fps는 0보다 커야 합니다.".into());
+        return Err(lang::err_fps().into());
     }
     if a.settings {
         return prefs::show().map(|_| ());
@@ -181,13 +163,13 @@ fn run(a: Args, fps_given: bool) -> Result<(), String> {
         return tray::run();
     }
     let opts = encode::Options { quality: a.quality, max_width: a.max_width, lead: a.lead, tail: a.tail, max_still: a.max_still, dump: None, jobs: a.jobs };
-    let report = |info: &encode::Info| say(&format!("{}\n{:.1}초 · {}프레임 · {}x{} · {}KB", info.path.display(), info.seconds, info.frames, info.size.0, info.size.1, info.kb));
+    let report = |info: &encode::Info| say(&format!("{}\n{}", info.path.display(), lang::video_summary(info.seconds, info.frames, info.size.0, info.size.1, info.kb)));
 
     if let Some(dir) = &a.encode_frames {
         let rec = encode::load_frames(dir, 0.0)?;
         let t = std::time::Instant::now();
         let info = encode::save(&rec, &out_path(a.out.as_ref(), false, &Settings::load()), &opts, &AtomicUsize::new(0), &AtomicBool::new(false))?;
-        say(&format!("묶는 데 {:.2}초", t.elapsed().as_secs_f64()));
+        say(&lang::encoded_in(t.elapsed().as_secs_f64()));
         report(&info);
         return Ok(());
     }
@@ -199,9 +181,9 @@ fn run(a: Args, fps_given: bool) -> Result<(), String> {
     // 이미지 한 장인가: --image를 주었거나(고르는 화면이 이미지를 고른 채로 뜬다), 고르는 화면의 위쪽 띠에서 이미지를 골랐거나
     let mut image = a.image;
     let asked = if let Some(s) = &a.region {
-        parse_region(s).ok_or("--region은 X,Y,W,H 네 숫자입니다(예: 100,100,920,600).")?
+        parse_region(s).ok_or(lang::err_region_arg())?
     } else if a.last {
-        load_last().ok_or("지난번에 고른 영역이 없습니다. --last 없이 한 번 고르세요.")?
+        load_last().ok_or(lang::err_no_last())?
     } else {
         // 상주하기로 해 두었으면, 고르는 화면을 띄울 때 상주 프로그램도 돌고 있게 한다
         tray::ensure(&Settings::load());
@@ -222,15 +204,15 @@ fn run(a: Args, fps_given: bool) -> Result<(), String> {
                     prefs::show()?;
                 }
                 pick::Pick::Cancel => {
-                    say("취소했습니다.");
+                    say(lang::cancelled());
                     return Ok(());
                 }
             }
         }
     };
-    let region = geom::clip_region(&asked, &mons).ok_or_else(|| format!("영역 {}x{} (왼쪽 위 {},{})이 화면 밖입니다.{}", asked.w, asked.h, asked.x, asked.y, if a.last { " 모니터 구성이 바뀌었으면 --last 없이 다시 고르세요." } else { "" }))?;
+    let region = geom::clip_region(&asked, &mons).ok_or_else(|| lang::err_off_screen(asked.w, asked.h, asked.x, asked.y, if a.last { lang::off_screen_last() } else { "" }))?;
     if region != asked {
-        say("화면 밖으로 나간 부분은 잘라 냈습니다.");
+        say(lang::cropped());
     }
 
     if let Some(p) = &a.grab_png {
@@ -243,15 +225,15 @@ fn run(a: Args, fps_given: bool) -> Result<(), String> {
     let out = out_path(a.out.as_ref(), image, &set);
 
     if image {
-        say(&format!("영역 {}x{} (왼쪽 위 {},{})", region.w, region.h, region.x, region.y));
+        say(&lang::region(region.w, region.h, region.x, region.y));
         let (w, h) = (region.w as u32, region.h as u32);
         let rgb = capture::grab_once(region)?;
         // 누르는 데 1초쯤 걸릴 수 있다(전체 화면) — 바로 붙여 넣을 수 있게 클립보드부터 채운다
         let copied = win::copy_image(&rgb, w, h);
         let info = encode::save_image(&rgb, w, h, &out)?;
-        say(&format!("{}\n이미지 · {}x{} · {}KB{}", info.path.display(), info.size.0, info.size.1, info.kb, if copied { " · 클립보드에 복사" } else { "" }));
+        say(&format!("{}\n{}", info.path.display(), lang::image_summary(info.size.0, info.size.1, info.kb, if copied { lang::copied() } else { "" })));
         if !copied {
-            say("클립보드에 복사하지 못했습니다(다른 프로그램이 클립보드를 쓰고 있을 수 있습니다).");
+            say(lang::clipboard_failed());
         }
         if opens(a.no_open, true, &set) {
             win::reveal(&info.path);
@@ -263,11 +245,11 @@ fn run(a: Args, fps_given: bool) -> Result<(), String> {
     // 그려 넣는 커서의 크기는 영역이 있는 모니터의 배율을 따른다
     let scale = geom::home_monitor(&region, &mons).map_or(1.0, |m| m.scale);
     let cap = capture::Options { region, fps, cursor: !a.no_cursor, clicks: !a.no_clicks, scale };
-    say(&format!("영역 {}x{} (왼쪽 위 {},{}) · 정지 {}", region.w, region.h, region.x, region.y, a.key.to_uppercase()));
+    say(&lang::region_stop(region.w, region.h, region.x, region.y, &a.key.to_uppercase()));
 
     let (info, missed) = if a.no_ui {
         if !(a.seconds > 0.0) {
-            return Err("--no-ui에는 --seconds가 있어야 합니다.".into());
+            return Err(lang::err_no_ui().into());
         }
         let shared = Arc::new(capture::Shared::default());
         let s2 = shared.clone();
@@ -282,13 +264,13 @@ fn run(a: Args, fps_given: bool) -> Result<(), String> {
         match ui::record(cap, &a.key, a.seconds, &mons, out.clone(), opts)? {
             Some(v) => v,
             None => {
-                say("취소했습니다.");
+                say(lang::cancelled());
                 return Ok(());
             }
         }
     };
     if missed > 0 {
-        say(&format!("화면을 못 찍은 순간이 있었습니다({missed}번). 그 앞뒤로 찍힌 것만 담았습니다."));
+        say(&lang::missed(missed));
     }
     report(&info);
     if opens(a.no_open, false, &set) {
@@ -308,7 +290,7 @@ fn main() {
             win::message_box(msg);
         }
     };
-    let parsed = Args::command().try_get_matches().and_then(|m| {
+    let parsed = command().try_get_matches().and_then(|m| {
         let fps_given = m.value_source("fps") == Some(clap::parser::ValueSource::CommandLine);
         Args::from_arg_matches(&m).map(|a| (a, fps_given))
     });
@@ -331,7 +313,7 @@ fn main() {
             1
         }
         Err(_) => {
-            fail("예기치 못한 오류로 멈췄습니다.");
+            fail(lang::err_panic());
             101
         }
     };
@@ -375,5 +357,34 @@ mod tests {
         assert!(opens(false, true, &set) && !opens(false, false, &set));
         // --no-open을 주면 켜 두었어도 열지 않는다
         assert!(!opens(true, true, &Settings::default()) && !opens(true, false, &Settings::default()));
+    }
+
+    #[test]
+    fn every_option_has_help_in_both_languages() {
+        // 옵션과 lang::ARGS가 하나씩, 같은 차례로 맞는다(옵션을 더하고 안내를 빠뜨리면 여기서 걸린다)
+        let ids: Vec<String> = Args::command().get_arguments().map(|a| a.get_id().as_str().to_string()).collect();
+        let texts: Vec<&str> = lang::ARGS.iter().map(|t| t.0).collect();
+        assert_eq!(ids, texts);
+        for l in [lang::Lang::Ko, lang::Lang::En] {
+            let cmd = lang::with(l, command);
+            for a in cmd.get_arguments() {
+                assert!(a.get_help().is_some_and(|h| !h.to_string().is_empty()), "{l:?} {}", a.get_id());
+                assert!(a.get_help_heading().is_some(), "{l:?} {}", a.get_id());
+            }
+        }
+    }
+
+    #[test]
+    fn help_follows_language() {
+        let help = |l| lang::with(l, || command().render_help().to_string());
+        let ko = help(lang::Lang::Ko);
+        assert!(ko.contains("쓰는 법: screen2webp [OPTIONS] [OUT]") && ko.contains("\n저장할 곳:\n  [OUT]  저장할 파일") && ko.contains("--seconds <초> ") && ko.contains("\n예:\n"), "{ko}");
+        let en = help(lang::Lang::En);
+        assert!(en.contains("Usage: screen2webp [OPTIONS] [OUT]") && en.contains("\nOutput:\n  [OUT]  File") && en.contains("--seconds <SEC> ") && en.contains("\nExamples:\n"), "{en}");
+        // 영어 안내에는 한글이 없다. 숨긴 옵션의 값 이름도(오류 문구에 나온다)
+        let hangul = |s: &str| s.chars().any(|c| ('\u{AC00}'..='\u{D7A3}').contains(&c));
+        assert!(!hangul(&en), "{en}");
+        let err = lang::with(lang::Lang::En, || command().try_get_matches_from(["screen2webp", "--encode-frames"]).unwrap_err().to_string());
+        assert!(err.contains("<DIR>") && !hangul(&err), "{err}");
     }
 }

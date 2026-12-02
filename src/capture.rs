@@ -10,6 +10,7 @@ use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
 
 use crate::geom::Rect;
+use crate::lang;
 use crate::win;
 
 /// 화살표 커서(왼쪽 위 끝이 가리키는 점). 배율 1.0일 때의 좌표
@@ -63,9 +64,9 @@ impl Recording {
     /// cur(프레임 range.start의 바로 앞 화면, 처음이면 0)에서 이어서 range의 프레임을 푼다. 끝나면 cur는 마지막으로 푼 화면이다.
     pub fn each_from(&self, cur: &mut [u8], range: std::ops::Range<usize>, mut f: impl FnMut(usize, &[u8]) -> Result<(), String>) -> Result<(), String> {
         for i in range {
-            let delta = lz4_flex::decompress_size_prepended(&self.frames[i].delta).map_err(|e| format!("프레임 {i}을 풀지 못했습니다: {e}"))?;
+            let delta = lz4_flex::decompress_size_prepended(&self.frames[i].delta).map_err(|e| lang::err_unpack(i, e))?;
             if delta.len() != cur.len() {
-                return Err(format!("프레임 {i}의 크기가 맞지 않습니다."));
+                return Err(lang::err_unpacked_size(i));
             }
             xor_into(cur, &delta);
             f(i, cur)?;
@@ -114,7 +115,7 @@ impl Grabber {
             let mut bits: *mut core::ffi::c_void = null_mut();
             let bmp = CreateDIBSection(mem, &bi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
             if screen.is_null() || mem.is_null() || bmp.is_null() || bits.is_null() {
-                return Err("화면을 읽을 준비를 하지 못했습니다.".into());
+                return Err(lang::err_grab_setup().into());
             }
             let old = SelectObject(mem, bmp);
             let ring = CreatePen(PS_SOLID, ((2.5 * scale).round() as i32).max(2), win::RED);
@@ -184,7 +185,7 @@ pub fn grab_once(region: Rect) -> Result<Vec<u8>, String> {
     if g.grab(false, false, &mut out) {
         Ok(out)
     } else {
-        Err("화면을 읽지 못했습니다.".into())
+        Err(lang::err_grab().into())
     }
 }
 

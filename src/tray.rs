@@ -12,6 +12,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
+use crate::lang;
 use crate::settings::Settings;
 use crate::ui;
 use crate::win::{self, wide};
@@ -86,7 +87,7 @@ fn copy_to(dst: &mut [u16], s: &str) {
 
 fn keys_text(set: &Settings) -> String {
     let part = |name: &str, key: &str| (!key.is_empty()).then(|| format!("{name} {}", ui::key_label(key)));
-    [part("동영상", &set.key_video), part("이미지", &set.key_image)].into_iter().flatten().collect::<Vec<_>>().join(" · ")
+    [part(lang::video(), &set.key_video), part(lang::image(), &set.key_image)].into_iter().flatten().collect::<Vec<_>>().join(" · ")
 }
 
 unsafe fn icon_data(st: &State, flags: u32) -> NOTIFYICONDATAW {
@@ -143,10 +144,10 @@ unsafe fn announce(st: &State) {
     let failed = register(st);
     Shell_NotifyIconW(NIM_MODIFY, &icon_data(st, NIF_TIP));
     if !failed.is_empty() {
-        balloon(st, "단축키를 쓸 수 없음", &format!("{}: 다른 프로그램이 쓰고 있습니다. 환경설정에서 다른 키로 바꾸세요.", failed.join(" · ")), true);
+        balloon(st, lang::key_taken_title(), &lang::keys_taken(&failed.join(" · ")), true);
     } else {
         let keys = keys_text(&st.set);
-        balloon(st, "screen2webp 상주 중", &if keys.is_empty() { "트레이 아이콘을 눌러 시작".to_string() } else { keys }, false);
+        balloon(st, lang::tray_started(), &if keys.is_empty() { lang::tray_click().to_string() } else { keys }, false);
     }
 }
 
@@ -179,11 +180,12 @@ unsafe fn launch(st: &mut State, args: &[&str], wait: bool) {
                 PostMessageW(hwnd as HWND, WM_DONE, 0, Box::into_raw(Box::new(done)) as LPARAM);
             });
         }
-        Err(e) => balloon(st, "screen2webp", &format!("실행하지 못했습니다: {e}"), true),
+        Err(e) => balloon(st, "screen2webp", &lang::err_launch(e), true),
     }
 }
 
-/// 띄운 것이 찍은 글자에서 (저장한 파일, 요약 줄)을 찾는다: 파일 길이 한 줄, 그 다음 줄이 요약이다
+/// 띄운 것이 찍은 글자에서 (저장한 파일, 요약 줄)을 찾는다: 파일 길이 한 줄, 그 다음 줄이 요약이다.
+/// 어느 언어의 출력이든 같은 모양이다 — 글자의 뜻은 읽지 않고, .webp · .png로 끝나는 줄만 찾는다
 fn saved(out: &str) -> Option<(PathBuf, String)> {
     let lines: Vec<&str> = out.lines().map(str::trim).collect();
     let i = lines.iter().position(|l| {
@@ -197,7 +199,7 @@ unsafe fn finished(st: &mut State, done: Done) {
     st.busy = false;
     if !done.ok {
         let why = done.err.trim();
-        balloon(st, "screen2webp", if why.is_empty() { "찍지 못했습니다." } else { why }, true);
+        balloon(st, "screen2webp", if why.is_empty() { lang::capture_failed() } else { why }, true);
     } else if let Some((path, summary)) = saved(&done.out) {
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         // 알림을 누르면 탐색기에서 보여 준다
@@ -213,11 +215,11 @@ unsafe fn menu(st: &mut State) {
         let text = if key.is_empty() { name.to_string() } else { format!("{name}\t{}", ui::key_label(key)) };
         AppendMenuW(m, MF_STRING | if st.busy && id != MENU_QUIT { MF_GRAYED } else { 0 }, id, wide(&text).as_ptr());
     };
-    item(MENU_VIDEO, "동영상 녹화", &st.set.key_video);
-    item(MENU_IMAGE, "이미지 캡처", &st.set.key_image);
+    item(MENU_VIDEO, lang::menu_video(), &st.set.key_video);
+    item(MENU_IMAGE, lang::menu_image(), &st.set.key_image);
     AppendMenuW(m, MF_SEPARATOR, 0, null());
-    item(MENU_PREFS, "환경설정", "");
-    item(MENU_QUIT, "종료", "");
+    item(MENU_PREFS, lang::menu_prefs(), "");
+    item(MENU_QUIT, lang::menu_quit(), "");
     let (x, y) = win::cursor_pos();
     // 메뉴 밖을 누르면 닫히게 하려면 이 창이 앞 창이어야 한다
     SetForegroundWindow(st.hwnd);
@@ -282,7 +284,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
 /// 상주한다: 트레이 아이콘을 넣고 단축키를 듣는다. 메뉴의 종료를 누르거나 환경설정에서 상주를 끌 때까지 돌아오지 않는다
 pub fn run() -> Result<(), String> {
     if !find().is_null() {
-        crate::say("이미 상주 중입니다.");
+        crate::say(lang::tray_already());
         return Ok(());
     }
     unsafe {
@@ -292,7 +294,7 @@ pub fn run() -> Result<(), String> {
         // 보이지 않는 창: 단축키 · 트레이 알림을 받는다
         let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, wide(CLASS).as_ptr(), wide("screen2webp").as_ptr(), WS_POPUP, 0, 0, 0, 0, null_mut(), null_mut(), win::hinstance(), null());
         if hwnd.is_null() {
-            return Err("상주할 창을 만들지 못했습니다.".into());
+            return Err(lang::err_tray_window().into());
         }
         let mut st = Box::new(State { hwnd, icon: win::app_icon(GetSystemMetrics(SM_CXSMICON)), big: win::app_icon(GetSystemMetrics(SM_CXICON)), set: Settings::load(), busy: false, last: None, taskbar_created: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) });
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, &mut *st as *mut State as isize);
@@ -330,5 +332,55 @@ mod tests {
         let s = Settings::default();
         assert_eq!(keys_text(&s), "동영상 Ctrl+Shift+F9 · 이미지 Ctrl+Shift+F10");
         assert_eq!(keys_text(&Settings { key_video: String::new(), ..s }), "이미지 Ctrl+Shift+F10");
+    }
+
+    /// 영어 출력에서도 "파일 길 한 줄, 그 다음 줄이 요약"을 찾는다. 출력은 main이 찍는 것과 같은 문구로 짠다
+    #[test]
+    fn finds_saved_file_in_english_output() {
+        lang::with(lang::Lang::En, || {
+            let img = format!("{}\n{}\n{}\n", lang::region(400, 300, 2120, 200), r"C:\Users\a\Pictures\screen2webp\img-20261202-101500.webp", lang::image_summary(400, 300, 16, lang::copied()));
+            assert!(img.starts_with("Region 400x300 (top-left 2120,200)\n"));
+            let (p, s) = saved(&img).unwrap();
+            assert_eq!(p, PathBuf::from(r"C:\Users\a\Pictures\screen2webp\img-20261202-101500.webp"));
+            assert_eq!(s, "Image · 400x300 · 16KB · copied to clipboard");
+            // 녹화: 앞에 안내 줄(화면 밖을 잘랐다 · 못 찍은 순간)이 끼어도 찾는다
+            let rec = format!("{}\r\n{}\r\n{}\r\nD:\\out\\rec-1.webp\r\n{}\r\n", lang::region_stop(400, 300, 0, 0, "F9"), lang::cropped(), lang::missed(2), lang::video_summary(5.5, 24, 400, 300, 5));
+            let (p, s) = saved(&rec).unwrap();
+            assert_eq!(p, PathBuf::from(r"D:\out\rec-1.webp"));
+            assert_eq!(s, "5.5s · 24 frames · 400x300 · 5KB");
+            // 클립보드에 못 넣었을 때: 요약 줄 다음에 안내가 붙는다
+            let img = format!("{}\nD:\\a.png\n{}\n{}\n", lang::region(10, 10, 0, 0), lang::image_summary(10, 10, 1, ""), lang::clipboard_failed());
+            assert_eq!(saved(&img).unwrap().1, "Image · 10x10 · 1KB");
+            assert!(saved(&format!("{}\n", lang::cancelled())).is_none());
+            assert_eq!(keys_text(&Settings::default()), "Video Ctrl+Shift+F9 · Image Ctrl+Shift+F10");
+        });
+    }
+
+    /// 파일 길이 아닌 줄을 파일로 잘못 읽지 않는다: 어느 언어에서든 출력의 다른 줄은 .webp · .png로 끝나지 않는다
+    #[test]
+    fn other_lines_are_not_taken_for_a_file() {
+        for l in [lang::Lang::Ko, lang::Lang::En] {
+            lang::with(l, || {
+                let lines = [
+                    lang::region(400, 300, 0, 0),
+                    lang::region_stop(400, 300, 0, 0, "F9"),
+                    lang::cropped().into(),
+                    lang::missed(3),
+                    lang::encoded_in(0.25),
+                    lang::cancelled().into(),
+                    lang::clipboard_failed().into(),
+                    lang::settings_saved().into(),
+                    lang::tray_already().into(),
+                    lang::no_room_key("F9"),
+                    lang::no_room_timed("F9", 5.0),
+                    lang::key_taken("F9"),
+                    lang::image_summary(400, 300, 16, lang::copied()),
+                    lang::video_summary(5.5, 24, 400, 300, 5),
+                ];
+                for line in lines {
+                    assert!(saved(&line).is_none(), "{l:?} {line}");
+                }
+            });
+        }
     }
 }

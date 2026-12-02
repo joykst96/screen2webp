@@ -13,6 +13,7 @@ use image::{ImageBuffer, Rgb};
 use libwebp_sys as webp;
 
 use crate::capture::Recording;
+use crate::lang;
 
 /// libwebp의 압축 단계. 6이 아니라 4다 — 6에 투명도 화질 100이면 libwebp가 투명도 판을 모든 조합을 다 해 보는 식으로
 /// 누르는데(alpha_enc.c · vp8l_enc.c), 안 바뀐 픽셀을 투명으로 넣는 이 도구는 프레임마다 그 길을 타서 13~21배 느렸다.
@@ -79,7 +80,7 @@ impl Anim {
         unsafe {
             let mut opts: webp::WebPAnimEncoderOptions = zeroed();
             if webp::WebPAnimEncoderOptionsInitInternal(&mut opts, webp::WEBP_MUX_ABI_VERSION as i32) == 0 {
-                return Err("webp 인코더를 준비하지 못했습니다.".into());
+                return Err(lang::err_webp_encoder().into());
             }
             opts.anim_params.loop_count = 0; // 끝없이 되풀이
             opts.anim_params.bgcolor = 0;
@@ -87,17 +88,17 @@ impl Anim {
             opts.kmin = 3; // minimize_size가 켜져 있으면 libwebp가 쓰지 않는다. Pillow가 넘기는 값 그대로 둔다
             opts.kmax = 5;
             opts.allow_mixed = 0;
-            let mut config = webp::WebPConfig::new().map_err(|_| "webp 설정을 준비하지 못했습니다.")?;
+            let mut config = webp::WebPConfig::new().map_err(|_| lang::err_webp_config())?;
             config.lossless = 0;
             config.quality = quality;
             config.alpha_quality = 100;
             config.method = METHOD;
             if webp::WebPValidateConfig(&config) == 0 {
-                return Err("webp 설정 값이 맞지 않습니다(화질은 0~100).".into());
+                return Err(lang::err_webp_quality().into());
             }
             let enc = webp::WebPAnimEncoderNewInternal(w as i32, h as i32, &opts, webp::WEBP_MUX_ABI_VERSION as i32);
             if enc.is_null() {
-                return Err(format!("webp 인코더를 만들지 못했습니다({w}x{h})."));
+                return Err(lang::err_webp_new(w, h));
             }
             Ok(Self { enc, config, w: w as i32, h: h as i32 })
         }
@@ -110,7 +111,7 @@ impl Anim {
             if throwaway {
                 config.method = 0;
             }
-            let mut pic = webp::WebPPicture::new().map_err(|_| "webp 그림을 준비하지 못했습니다.")?;
+            let mut pic = webp::WebPPicture::new().map_err(|_| lang::err_webp_picture())?;
             pic.width = self.w;
             pic.height = self.h;
             pic.use_argb = 1; // RGB 그대로 넘긴다
@@ -119,7 +120,7 @@ impl Anim {
             if ok {
                 Ok(())
             } else {
-                Err(format!("프레임을 넣지 못했습니다: {}", self.error()))
+                Err(lang::err_add_frame(self.error()))
             }
         }
     }
@@ -129,7 +130,7 @@ impl Anim {
             webp::WebPAnimEncoderAdd(self.enc, std::ptr::null_mut(), end_ms, null());
             let mut data = webp::WebPData::default();
             if webp::WebPAnimEncoderAssemble(self.enc, &mut data) == 0 {
-                return Err(format!("webp로 묶지 못했습니다: {}", self.error()));
+                return Err(lang::err_assemble(self.error()));
             }
             let out = std::slice::from_raw_parts(data.bytes, data.size).to_vec();
             webp::WebPDataClear(&mut data);
@@ -170,7 +171,7 @@ impl Work<'_> {
         if self.size == (self.rec.w, self.rec.h) {
             anim.add(rgb, at, throwaway)
         } else {
-            let src: ImageBuffer<Rgb<u8>, &[u8]> = ImageBuffer::from_raw(self.rec.w, self.rec.h, rgb).ok_or("프레임의 크기가 맞지 않습니다.")?;
+            let src: ImageBuffer<Rgb<u8>, &[u8]> = ImageBuffer::from_raw(self.rec.w, self.rec.h, rgb).ok_or(lang::err_frame_size())?;
             anim.add(image::imageops::resize(&src, self.size.0, self.size.1, FilterType::Lanczos3).as_raw(), at, throwaway)
         }
     }
@@ -185,7 +186,7 @@ impl Work<'_> {
 
     fn cancelled(&self) -> Result<(), String> {
         if self.cancel.load(Relaxed) {
-            Err("취소했습니다.".into())
+            Err(lang::cancelled().into())
         } else {
             Ok(())
         }
@@ -195,7 +196,7 @@ impl Work<'_> {
 /// 찍은 것을 webp로 묶는다. progress에는 넣은 프레임 수가 쌓이고, cancel이 켜지면 그만둔다.
 pub fn save(rec: &Recording, out: &Path, o: &Options, progress: &AtomicUsize, cancel: &AtomicBool) -> Result<Info, String> {
     if rec.frames.is_empty() {
-        return Err(if rec.missed > 0 { "찍힌 프레임이 없습니다(화면을 읽지 못했습니다).".into() } else { "찍힌 프레임이 없습니다.".to_string() });
+        return Err(if rec.missed > 0 { lang::err_no_frames_unread().into() } else { lang::err_no_frames().to_string() });
     }
     let ts: Vec<f64> = rec.frames.iter().map(|f| f.t).collect();
     let ms = durations(&ts, rec.t_end, o);
@@ -314,7 +315,7 @@ fn encode_pool(w: &Work, jobs: usize) -> Result<Option<Vec<u8>>, String> {
             w.dump(i, rgb)?;
             if i + 1 == ends[k] {
                 let job = Job { k, a, b: i + 1, prev: std::mem::replace(&mut prev, rgb.to_vec()) };
-                tx.send(job).map_err(|_| "묶는 일꾼이 멈췄습니다.".to_string())?;
+                tx.send(job).map_err(|_| lang::err_worker_gone().to_string())?;
                 (k, a) = (k + 1, i + 1);
             }
             Ok(())
@@ -326,7 +327,7 @@ fn encode_pool(w: &Work, jobs: usize) -> Result<Option<Vec<u8>>, String> {
         return Err(e);
     }
     fed?;
-    let parts: Vec<Part> = parts.into_inner().unwrap().into_iter().collect::<Option<_>>().ok_or("묶이지 않은 프레임이 있습니다.")?;
+    let parts: Vec<Part> = parts.into_inner().unwrap().into_iter().collect::<Option<_>>().ok_or(lang::err_frames_left())?;
     merge(&parts, w.size)
 }
 
@@ -365,13 +366,13 @@ fn merge(parts: &[Part], size: (u32, u32)) -> Result<Option<Vec<u8>>, String> {
     unsafe {
         let out = Mux(webp::WebPMuxNew());
         if out.0.is_null() {
-            return Err("webp를 이어 붙일 준비를 하지 못했습니다.".into());
+            return Err(lang::err_mux().into());
         }
         for (k, part) in parts.iter().enumerate() {
             let wd = webp::WebPData { bytes: part.data.as_ptr(), size: part.data.len() };
             let m = Mux(webp::WebPMuxCreateInternal(&wd, 0, webp::WEBP_MUX_ABI_VERSION as i32));
             if m.0.is_null() {
-                return Err(format!("따로 묶은 것({k}번째)을 읽지 못했습니다."));
+                return Err(lang::err_part_read(k));
             }
             let mut cnt = 0;
             webp::WebPMuxNumChunks(m.0, webp::WebPChunkId::WEBP_CHUNK_ANMF, &mut cnt);
@@ -381,19 +382,19 @@ fn merge(parts: &[Part], size: (u32, u32)) -> Result<Option<Vec<u8>>, String> {
             for nth in 1..=cnt as u32 {
                 let mut fi: webp::WebPMuxFrameInfo = zeroed();
                 if webp::WebPMuxGetFrame(m.0, nth, &mut fi) != OK {
-                    return Err(format!("따로 묶은 것({k}번째)에서 프레임을 꺼내지 못했습니다."));
+                    return Err(lang::err_part_frame(k));
                 }
                 let pushed = nth as usize <= part.skip || webp::WebPMuxPushFrame(out.0, &fi, 1) == OK;
                 webp::WebPDataClear(&mut fi.bitstream);
                 if !pushed {
-                    return Err(format!("따로 묶은 것({k}번째)의 프레임을 옮기지 못했습니다."));
+                    return Err(lang::err_part_move(k));
                 }
             }
         }
         let params = webp::WebPMuxAnimParams { bgcolor: 0, loop_count: 0 };
         let mut data = webp::WebPData::default();
         if webp::WebPMuxSetAnimationParams(out.0, &params) != OK || webp::WebPMuxSetCanvasSize(out.0, size.0 as i32, size.1 as i32) != OK || webp::WebPMuxAssemble(out.0, &mut data) != OK {
-            return Err("따로 묶은 것들을 이어 붙이지 못했습니다.".into());
+            return Err(lang::err_join().into());
         }
         let v = std::slice::from_raw_parts(data.bytes, data.size).to_vec();
         webp::WebPDataClear(&mut data);
@@ -416,17 +417,17 @@ pub struct Still {
 /// RGB 한 장을 무손실 webp로 누른다(풀면 픽셀이 그대로다)
 pub fn lossless(rgb: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
     if w == 0 || h == 0 || rgb.len() != w as usize * h as usize * 3 {
-        return Err("이미지의 크기가 맞지 않습니다.".into());
+        return Err(lang::err_image_size().into());
     }
     unsafe {
-        let mut config = webp::WebPConfig::new().map_err(|_| "webp 설정을 준비하지 못했습니다.")?;
+        let mut config = webp::WebPConfig::new().map_err(|_| lang::err_webp_config())?;
         config.lossless = 1;
         config.quality = STILL_EFFORT;
         config.method = METHOD;
         if webp::WebPValidateConfig(&config) == 0 {
-            return Err("webp 설정 값이 맞지 않습니다.".into());
+            return Err(lang::err_webp_invalid().into());
         }
-        let mut pic = webp::WebPPicture::new().map_err(|_| "webp 그림을 준비하지 못했습니다.")?;
+        let mut pic = webp::WebPPicture::new().map_err(|_| lang::err_webp_picture())?;
         pic.width = w as i32;
         pic.height = h as i32;
         pic.use_argb = 1;
@@ -437,7 +438,7 @@ pub fn lossless(rgb: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
         let ok = webp::WebPPictureImportRGB(&mut pic, rgb.as_ptr(), w as i32 * 3) != 0 && webp::WebPEncode(&config, &mut pic) != 0;
         let code = pic.error_code;
         webp::WebPPictureFree(&mut pic);
-        let out = if ok { Ok(std::slice::from_raw_parts(wr.mem, wr.size).to_vec()) } else { Err(format!("이미지를 webp로 누르지 못했습니다({code:?}).")) };
+        let out = if ok { Ok(std::slice::from_raw_parts(wr.mem, wr.size).to_vec()) } else { Err(lang::err_image_encode(code)) };
         webp::WebPMemoryWriterClear(&mut wr);
         out
     }
@@ -469,14 +470,14 @@ pub fn load_frames(dir: &Path, tail_gap: f64) -> Result<Recording, String> {
         }
     }
     files.sort_by(|a, b| a.1.cmp(&b.1));
-    let first = files.first().ok_or_else(|| format!("{}: 프레임 PNG가 없습니다.", dir.display()))?;
+    let first = files.first().ok_or_else(|| lang::err_no_pngs(dir.display()))?;
     let (w, h) = image::image_dimensions(&first.1).map_err(|e| e.to_string())?;
     let mut rec = Recording { w, h, frames: Vec::new(), t_end: 0.0, missed: 0 };
     let mut last = vec![0u8; w as usize * h as usize * 3];
     for (t, p) in &files {
         let im = image::open(p).map_err(|e| format!("{}: {e}", p.display()))?.into_rgb8();
         if im.dimensions() != (w, h) {
-            return Err(format!("{}: 크기가 다릅니다.", p.display()));
+            return Err(lang::err_png_size(p.display()));
         }
         rec.push(im.as_raw(), &mut last, *t);
     }

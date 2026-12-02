@@ -11,6 +11,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::geom::Rect;
+use crate::lang;
 use crate::settings::Settings;
 use crate::ui::{self, BG, GRAY};
 use crate::win::{self, rgb, wide};
@@ -61,13 +62,11 @@ struct State {
     small: HFONT,
 }
 
-const NOTE: &str = "단축키는 상주 중에만 동작 · 녹화 정지는 F9";
-
 /// 단축키로 받을 수 있는가. 글자 · 숫자 등은 Ctrl이나 Alt와 함께여야 한다(혼자면 글자를 칠 수 없게 된다). F1~F24는 혼자도 된다
 fn accept(mods: u32, vk: u32) -> Result<String, &'static str> {
-    let text = ui::key_text(mods & !MOD_WIN, vk).ok_or("쓸 수 없는 키입니다. 글자 · 숫자 · F1~F24 가운데서 고르세요.")?;
+    let text = ui::key_text(mods & !MOD_WIN, vk).ok_or(lang::err_key_unusable())?;
     if mods & (MOD_CONTROL | MOD_ALT) == 0 && !(0x70..=0x87).contains(&vk) {
-        return Err("글자 · 숫자는 Ctrl이나 Alt와 함께 누르세요.");
+        return Err(lang::err_key_alone());
     }
     Ok(text)
 }
@@ -81,11 +80,11 @@ fn problem(set: &Settings) -> Option<String> {
         match ui::parse_key(k) {
             Err(e) => return Some(e),
             // 상주 프로그램이 F9를 쥐고 있으면 녹화를 F9로 멈출 수 없다
-            Ok((0, 0x78)) => return Some("F9는 녹화를 멈추는 단축키입니다. 다른 키로 정하세요.".into()),
+            Ok((0, 0x78)) => return Some(lang::err_key_f9().into()),
             Ok(_) => {}
         }
     }
-    (!set.key_video.is_empty() && set.key_video == set.key_image).then(|| "두 단축키가 같습니다.".to_string())
+    (!set.key_video.is_empty() && set.key_video == set.key_image).then(|| lang::err_keys_same().to_string())
 }
 
 /// 조합 키면 그 값(Win 키는 조합에 넣지 않으므로 0)
@@ -130,11 +129,11 @@ impl State {
     unsafe fn layout(&mut self, hdc: HDC) -> (i32, i32) {
         let tw = |f: HFONT, t: &str| win::text_size(hdc, f, t).0;
         let (m, rh, gap) = (self.px(18.0), self.px(30.0), self.px(10.0));
-        let names = ["이미지 저장 폴더", "동영상 저장 폴더", "이미지 단축키", "동영상 단축키", OPEN_TEXT];
+        let names = [lang::image_folder(), lang::video_folder(), lang::image_key(), lang::video_key(), lang::open_after()];
         let lw = names.iter().map(|t| tw(self.font, t)).max().unwrap_or(0) + self.px(16.0);
         let fw = self.px(330.0);
         let bw = |s: &State, t: &str| tw(s.font, t) + s.px(22.0);
-        let (change, reset, clear) = (bw(self, "바꾸기"), bw(self, "기본값"), bw(self, "지우기"));
+        let (change, reset, clear) = (bw(self, lang::change()), bw(self, lang::default_folder()), bw(self, lang::clear()));
         let fx = m + lw;
         let mut y = m;
         for (i, image) in [true, false].into_iter().enumerate() {
@@ -148,7 +147,7 @@ impl State {
         // 체크박스가 누르는 자리: 네모 + 글자
         let cw = |s: &State, t: &str| s.px(16.0) + s.px(10.0) + tw(s.font, t);
         // 끝난 뒤 폴더 열기: 이미지 · 동영상 따로
-        self.labels.push((Rect::new(m, y, lw, rh), OPEN_TEXT));
+        self.labels.push((Rect::new(m, y, lw, rh), lang::open_after()));
         let mut x = fx;
         for image in [true, false] {
             let w = cw(self, kind(image));
@@ -156,7 +155,7 @@ impl State {
             x += w + self.px(24.0);
         }
         y += rh + gap + self.px(6.0);
-        self.hits.push((Rect::new(m, y, cw(self, TRAY_TEXT), rh), Hit::Tray));
+        self.hits.push((Rect::new(m, y, cw(self, lang::stay_in_tray()), rh), Hit::Tray));
         y += rh + gap;
         for (i, image) in [true, false].into_iter().enumerate() {
             self.labels.push((Rect::new(m, y, lw, rh), names[2 + i]));
@@ -167,7 +166,7 @@ impl State {
         }
         self.note = Rect::new(fx, y - self.px(4.0), width - fx - m, self.px(20.0));
         y += self.px(20.0) + gap;
-        let (save, cancel) = (bw(self, "저장") + self.px(14.0), bw(self, "취소") + self.px(6.0));
+        let (save, cancel) = (bw(self, lang::save()) + self.px(14.0), bw(self, lang::cancel()) + self.px(6.0));
         self.hits.push((Rect::new(width - m - cancel - self.px(8.0) - save, y, save, rh), Hit::Save));
         self.hits.push((Rect::new(width - m - cancel, y, cancel, rh), Hit::Cancel));
         self.msg_r = Rect::new(m, y, width - 2 * m - cancel - save - self.px(20.0), rh);
@@ -193,7 +192,7 @@ impl State {
                 Hit::Tray | Hit::Open(_) => {
                     let (on, text) = match hit {
                         Hit::Open(image) => (self.set.open(image), kind(image)),
-                        _ => (self.set.tray, TRAY_TEXT),
+                        _ => (self.set.tray, lang::stay_in_tray()),
                     };
                     let tick = self.tick(&r);
                     win::fill(hdc, &tick, if hot { HOVER } else { GRAY });
@@ -209,39 +208,36 @@ impl State {
                     win::fill(hdc, &r.grow(-self.px(1.0).max(1)), if hot && !on { rgb(0x36, 0x39, 0x3d) } else { FIELD });
                     let key = if image { &self.set.key_image } else { &self.set.key_video };
                     let (text, color) = match (on, key.is_empty()) {
-                        (true, _) => ("쓸 키 입력…".to_string(), ACCENT),
-                        (false, true) => ("없음".to_string(), DIM),
+                        (true, _) => (lang::press_key().to_string(), ACCENT),
+                        (false, true) => (lang::no_key().to_string(), DIM),
                         (false, false) => (ui::key_label(key), WHITE),
                     };
                     win::draw_text(hdc, self.font, &text, &inset(&r), color, false);
                 }
                 _ => {
                     let (text, base) = match hit {
-                        Hit::Folder(_) => ("바꾸기", GRAY),
-                        Hit::Reset(_) => ("기본값", GRAY),
-                        Hit::Clear(_) => ("지우기", GRAY),
-                        Hit::Save => ("저장", BLUE),
-                        _ => ("취소", GRAY),
+                        Hit::Folder(_) => (lang::change(), GRAY),
+                        Hit::Reset(_) => (lang::default_folder(), GRAY),
+                        Hit::Clear(_) => (lang::clear(), GRAY),
+                        Hit::Save => (lang::save(), BLUE),
+                        _ => (lang::cancel(), GRAY),
                     };
                     win::fill(hdc, &r, if hot && hit != Hit::Save { HOVER } else { base });
                     win::draw_text(hdc, if hit == Hit::Save { self.bold } else { self.font }, text, &r, WHITE, true);
                 }
             }
         }
-        win::draw_text(hdc, self.small, NOTE, &self.note, DIM, false);
+        win::draw_text(hdc, self.small, lang::prefs_note(), &self.note, DIM, false);
         win::draw_text(hdc, self.small, &self.msg, &self.msg_r, WARN, false);
     }
 }
 
-const TRAY_TEXT: &str = "백그라운드에 상주 (트레이 아이콘 · 단축키)";
-const OPEN_TEXT: &str = "끝나면 폴더 열기";
-
 /// 체크박스 옆의 글자
 fn kind(image: bool) -> &'static str {
     if image {
-        "이미지"
+        lang::image()
     } else {
-        "동영상"
+        lang::video()
     }
 }
 
@@ -408,13 +404,13 @@ pub fn show() -> Result<bool, String> {
     let mons = win::monitors();
     let (cx, cy) = win::cursor_pos();
     // 마우스가 있는 모니터의 가운데에 띄운다
-    let home = *mons.iter().find(|m| m.rect.contains(cx, cy)).or(mons.first()).ok_or("모니터를 찾지 못했습니다.")?;
+    let home = *mons.iter().find(|m| m.rect.contains(cx, cy)).or(mons.first()).ok_or(lang::err_no_monitor())?;
     let scale = home.scale;
     unsafe {
         win::register_class("screen2webp.prefs", Some(proc), IDC_ARROW, null_mut());
-        let hwnd = CreateWindowExW(0, wide("screen2webp.prefs").as_ptr(), wide("screen2webp 환경설정").as_ptr(), WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, 0, 0, 200, 200, null_mut(), null_mut(), win::hinstance(), null());
+        let hwnd = CreateWindowExW(0, wide("screen2webp.prefs").as_ptr(), wide(lang::prefs_title()).as_ptr(), WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, 0, 0, 200, 200, null_mut(), null_mut(), win::hinstance(), null());
         if hwnd.is_null() {
-            return Err("환경설정 창을 띄우지 못했습니다.".into());
+            return Err(lang::err_prefs_window().into());
         }
         let mut st = Box::new(State {
             set: Settings::load(),
@@ -473,7 +469,7 @@ pub fn show() -> Result<bool, String> {
         DestroyIcon(small);
         DestroyIcon(big);
         if st.saved {
-            crate::say("설정을 저장했습니다.");
+            crate::say(lang::settings_saved());
             crate::tray::sync(&st.set);
         }
         Ok(st.saved)
@@ -541,5 +537,63 @@ mod tests {
         assert_eq!(center(&st, Hit::Key(true)), Some((220, 199)));
         assert_eq!(center(&st, Hit::Save), Some((508, 309)));
         assert_eq!(center(&st, Hit::Cancel), Some((574, 309)));
+        // 창의 글자가 그 글자 그대로다
+        let labels: Vec<&str> = st.labels.iter().map(|(_, t)| *t).collect();
+        assert_eq!(labels, ["이미지 저장 폴더", "동영상 저장 폴더", "끝나면 폴더 열기", "이미지 단축키", "동영상 단축키"]);
+        assert_eq!((lang::stay_in_tray(), lang::prefs_note()), ("백그라운드에 상주 (트레이 아이콘 · 단축키)", "단축키는 상주 중에만 동작 · 녹화 정지는 F9"));
+        assert_eq!(accept(0, 0x52), Err("글자 · 숫자는 Ctrl이나 Alt와 함께 누르세요."));
+        assert_eq!(problem(&Settings { key_video: "f9".into(), ..Settings::default() }).as_deref(), Some("F9는 녹화를 멈추는 단축키입니다. 다른 키로 정하세요."));
+    }
+
+    /// 어느 언어에서나 창의 글자가 제자리에 다 들어가고 서로 겹치지 않는다(직접 그리는 창이라 넘치면 잘린다)
+    #[test]
+    fn window_fits_its_text_in_both_languages() {
+        for l in [lang::Lang::Ko, lang::Lang::En] {
+            lang::with(l, || unsafe {
+                let hdc = GetDC(null_mut());
+                let mut st = fresh();
+                let (w, h) = st.layout(hdc);
+                let tw = |f: HFONT, t: &str| win::text_size(hdc, f, t).0;
+                let (m, pad) = (st.px(18.0), st.px(9.0));
+                // 왼쪽 라벨은 제 칸 안에(칸 뒤가 곧 폴더 칸 · 단축키 칸이다)
+                for (r, t) in &st.labels {
+                    assert!(tw(st.font, t) < r.w, "{l:?} {t}");
+                }
+                // 누르는 것들은 창 안에 있고 서로 겹치지 않는다
+                for (i, (r, hit)) in st.hits.iter().enumerate() {
+                    assert!(r.x >= m && r.right() <= w - m && r.bottom() <= h - m, "{l:?} {hit:?} {r:?} 창 {w}x{h}");
+                    for (r2, hit2) in &st.hits[i + 1..] {
+                        assert!(r.intersect(r2).is_none(), "{l:?} {hit:?} · {hit2:?}");
+                    }
+                }
+                // 단추의 글자
+                for (r, hit) in &st.hits {
+                    let text = match hit {
+                        Hit::Folder(_) => lang::change(),
+                        Hit::Reset(_) => lang::default_folder(),
+                        Hit::Clear(_) => lang::clear(),
+                        Hit::Save => lang::save(),
+                        Hit::Cancel => lang::cancel(),
+                        _ => continue,
+                    };
+                    assert!(tw(st.bold, text) < r.w, "{l:?} {text}");
+                }
+                // 단축키 칸: 받는 중 · 없음 · 가장 긴 단축키
+                let key = st.hits.iter().find(|(_, h)| *h == Hit::Key(true)).unwrap().0;
+                for text in [lang::press_key(), lang::no_key(), "Ctrl+Alt+Shift+F12"] {
+                    assert!(tw(st.font, text) <= key.w - 2 * pad, "{l:?} {text}");
+                }
+                // 단축키 아래의 안내와, 저장 단추 왼쪽에 뜨는 오류 문구
+                assert!(tw(st.small, lang::prefs_note()) <= st.note.w, "{l:?} {} > {}", tw(st.small, lang::prefs_note()), st.note.w);
+                let errors = [lang::err_key_unusable().to_string(), lang::err_key_alone().into(), lang::err_key_f9().into(), lang::err_keys_same().into(), lang::err_unknown_key("printscreen"), lang::err_missing_key("ctrl+shift")];
+                for text in errors {
+                    assert!(tw(st.small, &text) <= st.msg_r.w, "{l:?} {text}: {} > {}", tw(st.small, &text), st.msg_r.w);
+                }
+                for f in [st.font, st.bold, st.small] {
+                    DeleteObject(f);
+                }
+                ReleaseDC(null_mut(), hdc);
+            });
+        }
     }
 }

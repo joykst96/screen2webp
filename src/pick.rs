@@ -17,6 +17,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::geom::{self, Monitor, Rect};
+use crate::lang;
 use crate::ui::{BG, GRAY};
 use crate::win::{self, rgb, wide};
 
@@ -66,18 +67,16 @@ struct Drag {
     orig: Rect,
 }
 
-const GO_TEXT: &str = "● 녹화 (Enter)";
-
 /// 위쪽 띠의 안내 글자. picked는 동영상의 고치는 단계
 fn hint(kind: Kind, mode: Mode, picked: bool) -> &'static str {
     match (kind, mode) {
-        _ if picked => "끌어서 이동 · 가장자리로 크기 조절 · Enter 녹화",
-        (Kind::Video, Mode::Rect) => "끌어서 영역 선택 · Esc 취소",
-        (Kind::Video, Mode::Window) => "창을 눌러 선택 · Esc 취소",
-        (Kind::Video, Mode::Screen) => "모니터를 눌러 선택 · Esc 취소",
-        (Kind::Image, Mode::Rect) => "끌면 바로 캡처 · Esc 취소",
-        (Kind::Image, Mode::Window) => "창을 누르면 바로 캡처 · Esc 취소",
-        (Kind::Image, Mode::Screen) => "모니터를 누르면 바로 캡처 · Esc 취소",
+        _ if picked => lang::hint_adjust(),
+        (Kind::Video, Mode::Rect) => lang::hint_video_rect(),
+        (Kind::Video, Mode::Window) => lang::hint_video_window(),
+        (Kind::Video, Mode::Screen) => lang::hint_video_screen(),
+        (Kind::Image, Mode::Rect) => lang::hint_image_rect(),
+        (Kind::Image, Mode::Window) => lang::hint_image_window(),
+        (Kind::Image, Mode::Screen) => lang::hint_image_screen(),
     }
 }
 /// 녹화 띠의 − · +로 고르는 프레임 수(1초에 화면을 최대 몇 번 볼지)
@@ -92,9 +91,9 @@ fn step_fps(cur: f64, dir: i32) -> f64 {
 
 fn fps_text(fps: f64) -> String {
     if fps.fract() == 0.0 {
-        format!("초당 {fps:.0}프레임")
+        lang::fps_whole(fps)
     } else {
-        format!("초당 {fps}프레임")
+        lang::fps_part(fps)
     }
 }
 
@@ -661,7 +660,7 @@ unsafe extern "system" fn go_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
             let hdc = BeginPaint(hwnd, &mut ps);
             win::fill(hdc, &Rect::new(0, 0, st.go_size.0, st.go_size.1), BG);
             win::fill(hdc, &st.go_rec, win::RED);
-            win::draw_text(hdc, st.bold, GO_TEXT, &st.go_rec, rgb(255, 255, 255), true);
+            win::draw_text(hdc, st.bold, lang::go(), &st.go_rec, rgb(255, 255, 255), true);
             // 프레임 수: 끝에 닿은 쪽 단추는 흐리게
             for (r, text, dir) in [(st.go_minus, "−", -1), (st.go_plus, "+", 1)] {
                 win::fill(hdc, &r, GRAY);
@@ -670,7 +669,7 @@ unsafe extern "system" fn go_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
             }
             win::draw_text(hdc, st.font, &fps_text(st.fps), &st.go_fps, rgb(255, 255, 255), true);
             win::fill(hdc, &st.go_cancel, GRAY);
-            win::draw_text(hdc, st.font, "취소", &st.go_cancel, rgb(255, 255, 255), true);
+            win::draw_text(hdc, st.font, lang::cancel(), &st.go_cancel, rgb(255, 255, 255), true);
             EndPaint(hwnd, &ps);
         }
         WM_LBUTTONUP => {
@@ -703,9 +702,9 @@ struct GoLayout {
 /// 녹화 띠 안의 자리(정지 띠와 같은 치수): 녹화 · − 초당 N프레임 + · 취소. fps는 처음 보여 줄 프레임 수
 fn go_layout(hdc: HDC, bold: HFONT, font: HFONT, scale: f64, fps: f64) -> GoLayout {
     let px = |v: f64| (v * scale).round() as i32;
-    let (rw, rh) = win::text_size(hdc, bold, GO_TEXT);
-    let (cw, _) = win::text_size(hdc, font, "취소");
-    // 프레임 수의 자리는 글자가 가장 길 때로 잡는다(바꿔도 단추가 움직이지 않게)
+    let (rw, rh) = win::text_size(hdc, bold, lang::go());
+    let (cw, _) = win::text_size(hdc, font, lang::cancel());
+    // 프레임 수의 자리는 글자가 가장 길 때로 잡는다(바꿔도 단추가 움직이지 않게) — 지금 언어의 글자로 잰다
     let fw = win::text_size(hdc, font, &fps_text(30.0)).0.max(win::text_size(hdc, font, &fps_text(fps)).0);
     let gh = rh + px(14.0);
     let (top, ih) = (px(5.0), gh - px(10.0));
@@ -732,9 +731,9 @@ fn tool_layout(hdc: HDC, font: HFONT, small: HFONT, scale: f64, last: bool) -> T
     let px = |v: f64| (v * scale).round() as i32;
     let (m, bh) = (px(6.0), px(36.0));
     let mut x = m;
-    let mut items: Vec<(Act, &'static str)> = vec![(Act::Kind(Kind::Video), "동영상"), (Act::Kind(Kind::Image), "이미지"), (Act::Mode(Mode::Rect), "사각형"), (Act::Mode(Mode::Window), "창"), (Act::Mode(Mode::Screen), "전체 화면")];
+    let mut items: Vec<(Act, &'static str)> = vec![(Act::Kind(Kind::Video), lang::video()), (Act::Kind(Kind::Image), lang::image()), (Act::Mode(Mode::Rect), lang::mode_rect()), (Act::Mode(Mode::Window), lang::mode_window()), (Act::Mode(Mode::Screen), lang::mode_screen())];
     if last {
-        items.push((Act::Last, "지난 영역"));
+        items.push((Act::Last, lang::last_region()));
     }
     items.push((Act::Settings, ""));
     items.push((Act::Close, ""));
@@ -969,6 +968,56 @@ mod tests {
             assert!(g.rec.contains(15, 15));
             // 프레임 수를 끝까지 올려도 띠가 넓어지지 않는다
             assert_eq!(go_layout(hdc, bold, font, 1.0, 30.0).size, g.size);
+            // 띠의 글자가 그 글자 그대로다
+            let texts: Vec<&str> = tool_layout(hdc, font, small, 1.0, true).buttons.iter().map(|b| b.text).collect();
+            assert_eq!(texts, ["동영상", "이미지", "사각형", "창", "전체 화면", "지난 영역", "", ""]);
+            assert_eq!((lang::go(), lang::cancel()), ("● 녹화 (Enter)", "취소"));
+            assert_eq!(hint(Kind::Video, Mode::Rect, false), "끌어서 영역 선택 · Esc 취소");
+        });
+    }
+
+    /// 어느 언어에서나 위쪽 띠 · 녹화 띠의 글자가 제자리에 다 들어가고, 닫기 · 설정 단추는 오른쪽 끝 그 자리에 있다
+    #[test]
+    fn bars_fit_their_text_in_both_languages() {
+        with_fonts(|hdc, font, small, bold| {
+            for l in [lang::Lang::Ko, lang::Lang::En] {
+                lang::with(l, || {
+                    for last in [true, false] {
+                        let t = tool_layout(hdc, font, small, 1.0, last);
+                        // 안내 글자가 단추들보다 길면 단추들이 가운데로 밀려 이 자리가 어긋난다
+                        assert_eq!(from_right(&t, Act::Close), Some((6, 46)), "{l:?} last={last}");
+                        assert_eq!(from_right(&t, Act::Settings), Some((48, 88)), "{l:?} last={last}");
+                        assert_eq!(t.buttons[0].r.x, 6, "{l:?} last={last}");
+                        for k in [Kind::Video, Kind::Image] {
+                            for m in [Mode::Rect, Mode::Window, Mode::Screen] {
+                                for picked in [false, true] {
+                                    let text = hint(k, m, picked);
+                                    assert!(win::text_size(hdc, small, text).0 < t.hint.w, "{l:?} {text}");
+                                }
+                            }
+                        }
+                        // 단추는 왼쪽부터 겹치지 않고 띠 안에 놓인다
+                        for pair in t.buttons.windows(2) {
+                            assert!(pair[0].r.right() < pair[1].r.x, "{l:?}");
+                        }
+                        assert!(t.buttons.iter().all(|b| b.r.right() < t.size.0 && b.r.bottom() < t.size.1));
+                    }
+                    // 녹화 띠: 프레임 수를 어느 칸으로 바꿔도 그 자리에 들어가고 띠의 크기가 그대로다
+                    let g = go_layout(hdc, bold, font, 1.0, 8.0);
+                    assert!(g.rec.contains(15, 15), "{l:?}");
+                    assert!(win::text_size(hdc, bold, lang::go()).0 < g.rec.w && win::text_size(hdc, font, lang::cancel()).0 < g.cancel.w, "{l:?}");
+                    for fps in FPS_STEPS {
+                        assert!(win::text_size(hdc, font, &fps_text(fps)).0 < g.fps.w, "{l:?} {fps}");
+                        assert_eq!(go_layout(hdc, bold, font, 1.0, fps).size, g.size, "{l:?} {fps}");
+                    }
+                    assert!(g.rec.right() < g.minus.x && g.minus.right() <= g.fps.x && g.fps.right() <= g.plus.x && g.plus.right() < g.cancel.x && g.cancel.right() < g.size.0, "{l:?}");
+                });
+            }
+            lang::with(lang::Lang::En, || {
+                let texts: Vec<&str> = tool_layout(hdc, font, small, 1.0, true).buttons.iter().map(|b| b.text).collect();
+                assert_eq!(texts, ["Video", "Image", "Rectangle", "Window", "Full screen", "Last region", "", ""]);
+                assert_eq!((lang::go(), fps_text(8.0), fps_text(7.5)), ("● Record (Enter)", "8 fps".to_string(), "7.5 fps".to_string()));
+            });
         });
     }
 }
