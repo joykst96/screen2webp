@@ -190,7 +190,7 @@ class Recorder:
         self.frames = []  # [zlib으로 누른 RGB 바이트, 찍은 시각]
         self.stop = threading.Event()
         self.t0 = self.t_end = None
-        self.error = None
+        self.error, self.missed = None, 0  # 마지막으로 난 오류, 화면을 못 찍은 횟수
 
     def _grab(self):
         im = ImageGrab.grab(bbox=(self.x, self.y, self.x + self.w, self.y + self.h), all_screens=True, include_layered_windows=True).convert("RGB")
@@ -207,25 +207,30 @@ class Recorder:
         return im
 
     def run(self):
-        """stop이 켜질 때까지 찍는다. 앞 프레임과 픽셀이 전부 같으면 남기지 않는다."""
+        """stop이 켜질 때까지 찍는다. 앞 프레임과 픽셀이 전부 같으면 남기지 않는다.
+
+        화면을 못 찍는 순간(화면 잠금, 관리자 권한을 묻는 창 등)은 건너뛰고 풀리면 이어서 찍는다.
+        그동안은 앞 프레임이 길어질 뿐이다 — 한 번 실패했다고 그때까지 찍은 것을 버리지 않는다."""
+        last = None
+        self.t0 = time.perf_counter()
         try:
-            last = None
-            self.t0 = time.perf_counter()
             while not self.stop.is_set():
                 t = time.perf_counter()
-                raw = self._grab().tobytes()
+                try:
+                    raw = self._grab().tobytes()
+                except Exception as e:
+                    self.error, self.missed, raw = e, self.missed + 1, last
                 if raw != last:
                     self.frames.append((zlib.compress(raw, 1), t - self.t0))
                     last = raw
                 self.stop.wait(max(0.0, self.gap - (time.perf_counter() - t)))
-            self.t_end = time.perf_counter() - self.t0
-        except Exception as e:  # 화면 잠금 등
+        except Exception as e:  # 메모리 부족 등 — 더 찍지 못한다
             self.error = e
-            self.t_end = time.perf_counter() - (self.t0 or time.perf_counter())
+        self.t_end = time.perf_counter() - self.t0
 
-    def save(self, out, quality=78, max_width=920, lead=0.8, tail=2.5, max_still=0.0, fast=False, dump=None):
+    def save(self, out, quality=78, max_width=920, lead=0.8, tail=2.5, max_still=0.0, fast=False, dump=None, lazy=True):
         if not self.frames:
-            raise RuntimeError("찍힌 프레임이 없습니다.")
+            raise RuntimeError("찍힌 프레임이 없습니다." + (f" ({self.error})" if self.error else ""))
         ts = [t for _, t in self.frames]
         durs = [b - a for a, b in zip(ts, ts[1:])] + [max(0.0, self.t_end - ts[-1])]
         if max_still > 0:
@@ -234,17 +239,38 @@ class Recorder:
             durs[0] = min(durs[0], lead)  # 시작하기 전에 가만히 있던 시간은 줄인다
         durs[-1] = tail  # 마지막 화면은 잠깐 멈춰 보여 준다
         ms = [max(20, round(d * 1000)) for d in durs]
-        ims = [Image.frombytes("RGB", (self.w, self.h), zlib.decompress(b)) for b, _ in self.frames]
+        n = len(self.frames)
+        size = (max_width, round(self.h * max_width / self.w)) if max_width and self.w > max_width else (self.w, self.h)
+
+        def raw(i):
+            return Image.frombytes("RGB", (self.w, self.h), zlib.decompress(self.frames[i][0]))
+
+        def frame(i):
+            im = raw(i)
+            return im if im.size == size else im.resize(size, Image.LANCZOS)
+
         if dump:
             dump.mkdir(parents=True, exist_ok=True)
-            for i, (im, t) in enumerate(zip(ims, ts)):
-                im.save(dump / f"{i:04d}-{t:07.2f}.png")
-        if max_width and self.w > max_width:
-            h = round(self.h * max_width / self.w)
-            ims = [im.resize((max_width, h), Image.LANCZOS) for im in ims]
+            for old in dump.glob("[0-9][0-9][0-9][0-9]-*.png"):  # 같은 이름으로 다시 찍었을 때 지난번 프레임이 섞이지 않게
+                old.unlink()
+            for i, t in enumerate(ts):
+                raw(i).save(dump / f"{i:04d}-{t:07.2f}.png")
         out.parent.mkdir(parents=True, exist_ok=True)
-        ims[0].save(out, save_all=True, append_images=ims[1:], duration=ms, loop=0, quality=quality, method=4 if fast else 6, minimize_size=not fast)
-        return {"path": str(out), "seconds": round(sum(ms) / 1000, 1), "frames": len(ims), "size": list(ims[0].size), "kb": round(out.stat().st_size / 1024)}
+        opts = dict(save_all=True, duration=ms, loop=0, quality=quality, method=4 if fast else 6, minimize_size=not fast)
+        done = False
+        if lazy:
+            # 프레임을 한 장씩 풀어서 넘긴다. 전부 풀어 두면 장당 w*h*3바이트(920x900이면 2.5MB)라 긴 녹화에서 메모리가 넘친다.
+            # Pillow의 webp 저장기는 여러 장짜리 그림을 n_frames · seek()으로 한 장씩 읽는다 — 그 약속에 맞춘 그림 하나를 넘긴다.
+            seq = frame(0)
+            seq.n_frames = n
+            seq.seek = lambda i: seq.paste(frame(i))
+            seq.save(out, **opts)
+            with Image.open(out) as chk:  # 약속이 바뀌어 첫 장만 들어갔으면 아래의 예전 방식으로 다시 묶는다
+                done = n == 1 or getattr(chk, "n_frames", 1) > 1
+        if not done:
+            ims = [frame(i) for i in range(n)]
+            ims[0].save(out, append_images=ims[1:], **opts)
+        return {"path": str(out), "seconds": round(sum(ms) / 1000, 1), "frames": n, "size": list(size), "kb": round(out.stat().st_size / 1024)}
 
 
 # ───────── 화면 ─────────
@@ -351,8 +377,7 @@ def record_with_ui(tk, rec, key, seconds, save):
             if seconds and el >= seconds:
                 rec.stop.set()
             if rec.stop.is_set() and rec.t_end is not None:
-                if result["cancel"] or rec.error:
-                    result["error"] = rec.error
+                if result["cancel"]:
                     root.destroy()
                     return
                 phase["v"] = "save"
@@ -441,9 +466,10 @@ def main():
             raise SystemExit("--no-ui에는 --seconds가 있어야 합니다.")
         threading.Timer(a.seconds, rec.stop.set).start()
         rec.run()
-        if rec.error:
-            raise SystemExit(f"녹화 실패: {rec.error}")
-        info = save()
+        try:
+            info = save()
+        except Exception as e:
+            raise SystemExit(f"실패: {e}")
     else:
         r = record_with_ui(tk, rec, a.key, a.seconds, save)
         if r["error"]:
@@ -452,6 +478,8 @@ def main():
             print("취소했습니다.")
             return
         info = r["info"]
+    if rec.error:
+        print(f"화면을 못 찍은 순간이 있었습니다({rec.missed}번, {rec.error}). 그때까지와 그 뒤에 찍힌 것만 담았습니다.", flush=True)
     print(f"{info['path']}\n{info['seconds']}초 · {info['frames']}프레임 · {info['size'][0]}x{info['size'][1]} · {info['kb']}KB", flush=True)
     if not a.no_open:
         subprocess.Popen(["explorer", "/select,", info["path"]])
