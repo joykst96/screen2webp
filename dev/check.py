@@ -113,7 +113,7 @@ def fake_recorder(w, h, n, base=None):
 def check_save():
     """한 장씩 넘겨 묶은 것과 전부 풀어 넘겨 묶은 것(고치기 전 방식)이 바이트까지 같은가"""
     tmp = Path(tempfile.mkdtemp(prefix="screen2webp-check-"))
-    for name, (w, h, n), kw in (("작은 것", (500, 400, 30), {}), ("줄여서 저장", (1200, 500, 12), {}), ("--fast", (500, 400, 30), {"fast": True}), ("--max-still", (500, 400, 30), {"max_still": 0.1}), ("한 장", (500, 400, 1), {})):
+    for name, (w, h, n), kw in (("작은 것", (500, 400, 30), {}), ("줄여서 저장", (1200, 500, 12), {}), ("--max-still", (500, 400, 30), {"max_still": 0.1}), ("한 장", (500, 400, 1), {})):
         rec = fake_recorder(w, h, n)
         a = rec.save(tmp / "lazy.webp", lazy=True, dump=tmp / "frames", **kw)
         b = rec.save(tmp / "list.webp", lazy=False, **kw)

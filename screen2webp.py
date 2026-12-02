@@ -228,7 +228,7 @@ class Recorder:
             self.error = e
         self.t_end = time.perf_counter() - self.t0
 
-    def save(self, out, quality=78, max_width=920, lead=0.8, tail=2.5, max_still=0.0, fast=False, dump=None, lazy=True):
+    def save(self, out, quality=78, max_width=920, lead=0.8, tail=2.5, max_still=0.0, dump=None, lazy=True):
         if not self.frames:
             raise RuntimeError("찍힌 프레임이 없습니다." + (f" ({self.error})" if self.error else ""))
         ts = [t for _, t in self.frames]
@@ -258,7 +258,7 @@ class Recorder:
         out.parent.mkdir(parents=True, exist_ok=True)
         # method는 6이 아니라 4다: 6에 투명도 화질 100(기본)이면 libwebp가 투명도 판을 모든 조합을 다 해 보는 식으로 눌러서
         # 13~21배 느리다(안 바뀐 픽셀이 투명으로 들어가므로 프레임마다 그 길을 탄다). 4로 낮춰도 용량은 0.1~1% 늘 뿐이다.
-        opts = dict(save_all=True, duration=ms, loop=0, quality=quality, method=4, minimize_size=not fast)
+        opts = dict(save_all=True, duration=ms, loop=0, quality=quality, method=4, minimize_size=True)
         done = False
         if lazy:
             # 프레임을 한 장씩 풀어서 넘긴다. 전부 풀어 두면 장당 w*h*3바이트(920x900이면 2.5MB)라 긴 녹화에서 메모리가 넘친다.
@@ -421,7 +421,6 @@ def main():
     ap.add_argument("--max-still", type=float, default=0, help="가만히 있는 구간을 이 시간으로 줄인다, 초 (기본 0 = 실제 시간 그대로)")
     ap.add_argument("--no-cursor", action="store_true", help="마우스 커서를 그리지 않는다")
     ap.add_argument("--no-clicks", action="store_true", help="누르는 동안의 빨간 고리를 그리지 않는다")
-    ap.add_argument("--fast", action="store_true", help="빨리 묶는다(용량은 조금 커진다)")
     ap.add_argument("--frames", action="store_true", help="프레임을 PNG로도 남긴다(확인용, <파일 이름>-frames 폴더)")
     ap.add_argument("--no-ui", action="store_true", help="테두리와 정지 버튼을 띄우지 않는다(--region과 --seconds가 있어야 한다)")
     ap.add_argument("--no-open", action="store_true", help="끝난 뒤 탐색기로 파일을 보여 주지 않는다")
@@ -460,7 +459,7 @@ def main():
     if out.suffix.lower() != ".webp":
         out = out / f"rec-{datetime.now():%Y%m%d-%H%M%S}.webp"
     rec = Recorder(region, fps=a.fps, cursor=not a.no_cursor, clicks=not a.no_clicks)
-    save = lambda: rec.save(out, quality=a.quality, max_width=a.max_width, lead=a.lead, tail=a.tail, max_still=a.max_still, fast=a.fast, dump=out.with_name(out.stem + "-frames") if a.frames else None)
+    save = lambda: rec.save(out, quality=a.quality, max_width=a.max_width, lead=a.lead, tail=a.tail, max_still=a.max_still, dump=out.with_name(out.stem + "-frames") if a.frames else None)
     print(f"영역 {region[2]}x{region[3]} (왼쪽 위 {region[0]},{region[1]}) · 정지 {a.key.upper()}", flush=True)
 
     if a.no_ui:

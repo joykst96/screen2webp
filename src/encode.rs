@@ -37,8 +37,6 @@ pub struct Options {
     pub tail: f64,
     /// 가만히 있는 구간의 상한(초, 0 = 그대로)
     pub max_still: f64,
-    /// 빨리 묶는다(용량은 커진다) — 프레임 사이의 차이만 남기는 최적화를 끈다
-    pub fast: bool,
     /// 프레임을 PNG로도 남길 폴더
     pub dump: Option<PathBuf>,
     /// 묶는 일꾼 수(0 = 코어 수만큼, 1 = 한 줄로 — Pillow와 같은 파일이 나온다)
@@ -77,7 +75,7 @@ struct Anim {
 }
 
 impl Anim {
-    fn new(w: u32, h: u32, quality: f32, fast: bool) -> Result<Self, String> {
+    fn new(w: u32, h: u32, quality: f32) -> Result<Self, String> {
         unsafe {
             let mut opts: webp::WebPAnimEncoderOptions = zeroed();
             if webp::WebPAnimEncoderOptionsInitInternal(&mut opts, webp::WEBP_MUX_ABI_VERSION as i32) == 0 {
@@ -85,8 +83,8 @@ impl Anim {
             }
             opts.anim_params.loop_count = 0; // 끝없이 되풀이
             opts.anim_params.bgcolor = 0;
-            opts.minimize_size = i32::from(!fast); // 프레임 사이의 차이만 남긴다 — 용량이 작은 까닭
-            opts.kmin = 3;
+            opts.minimize_size = 1; // 프레임 사이의 차이만 남긴다 — 용량이 작은 까닭
+            opts.kmin = 3; // minimize_size가 켜져 있으면 libwebp가 쓰지 않는다. Pillow가 넘기는 값 그대로 둔다
             opts.kmax = 5;
             opts.allow_mixed = 0;
             let mut config = webp::WebPConfig::new().map_err(|_| "webp 설정을 준비하지 못했습니다.")?;
@@ -164,7 +162,7 @@ struct Work<'a> {
 
 impl Work<'_> {
     fn new_anim(&self) -> Result<Anim, String> {
-        Anim::new(self.size.0, self.size.1, self.o.quality, self.o.fast)
+        Anim::new(self.size.0, self.size.1, self.o.quality)
     }
 
     /// 저장할 크기로 맞춘 프레임을 인코더에 넣는다
@@ -457,7 +455,7 @@ mod tests {
     }
 
     fn opts(jobs: usize, max_width: u32) -> Options {
-        Options { quality: 78.0, max_width, lead: 0.8, tail: 2.5, max_still: 0.0, fast: false, dump: None, jobs }
+        Options { quality: 78.0, max_width, lead: 0.8, tail: 2.5, max_still: 0.0, dump: None, jobs }
     }
 
     fn encode(rec: &Recording, o: &Options) -> Vec<u8> {

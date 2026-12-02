@@ -76,9 +76,6 @@ struct Args {
     /// 누르는 동안의 빨간 고리를 그리지 않는다
     #[arg(long)]
     no_clicks: bool,
-    /// 빨리 묶는다(용량은 커진다)
-    #[arg(long)]
-    fast: bool,
     /// 프레임을 PNG로도 남긴다(확인용, <파일 이름>-frames 폴더)
     #[arg(long)]
     frames: bool,
@@ -146,7 +143,7 @@ fn run(a: Args, fps_given: bool) -> Result<(), String> {
     if !(a.fps > 0.0) {
         return Err("--fps는 0보다 커야 합니다.".into());
     }
-    let opts = encode::Options { quality: a.quality, max_width: a.max_width, lead: a.lead, tail: a.tail, max_still: a.max_still, fast: a.fast, dump: None, jobs: a.jobs };
+    let opts = encode::Options { quality: a.quality, max_width: a.max_width, lead: a.lead, tail: a.tail, max_still: a.max_still, dump: None, jobs: a.jobs };
     let default_out = || PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join("Pictures").join("screen2webp");
     let mut out = a.out.clone().unwrap_or_else(default_out);
     if !out.extension().is_some_and(|e| e.eq_ignore_ascii_case("webp")) {
