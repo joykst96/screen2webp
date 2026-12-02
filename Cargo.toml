@@ -3,6 +3,7 @@ name = "screen2webp"
 version = "0.2.0"
 edition = "2021"
 description = "화면의 한 영역을 작은 움직이는 webp로 녹화한다 (Windows)"
+license = "MIT"
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
