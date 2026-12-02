@@ -1,4 +1,4 @@
-//! 환경설정 창: 저장할 폴더(이미지 · 동영상) · 백그라운드 상주 · 상주 중의 단축키.
+//! 환경설정 창: 저장할 폴더(이미지 · 동영상) · 끝난 뒤 폴더 열기(이미지 · 동영상) · 백그라운드 상주 · 상주 중의 단축키.
 //! 녹화 띠와 같은 모양으로 직접 그린다(공용 컨트롤을 쓰지 않는다). 폴더는 탐색기 모양의 창에서 고르고,
 //! 단축키는 칸을 누른 뒤 쓸 키를 눌러서 정한다 — 글자를 치는 칸이 없어서 한글 입력 상태와 상관없다.
 use std::mem::{size_of, zeroed};
@@ -31,6 +31,8 @@ const VK_PROCESSKEY: u32 = 0xE5;
 enum Hit {
     Folder(bool),
     Reset(bool),
+    /// 끝난 뒤 저장한 폴더를 여는가(체크박스)
+    Open(bool),
     Tray,
     Key(bool),
     Clear(bool),
@@ -45,7 +47,6 @@ struct State {
     labels: Vec<(Rect, &'static str)>,
     /// 폴더 칸 [이미지, 동영상]
     dirs: [Rect; 2],
-    check: Rect,
     note: Rect,
     msg_r: Rect,
     hover: Option<Hit>,
@@ -119,11 +120,17 @@ impl State {
         }
     }
 
+    /// 체크박스의 네모(누르는 자리의 왼쪽 끝)
+    fn tick(&self, r: &Rect) -> Rect {
+        let side = self.px(16.0);
+        Rect::new(r.x, r.y + (r.h - side) / 2, side, side)
+    }
+
     /// 칸과 단추의 자리를 잡고, 창 안쪽의 크기를 돌려준다
     unsafe fn layout(&mut self, hdc: HDC) -> (i32, i32) {
         let tw = |f: HFONT, t: &str| win::text_size(hdc, f, t).0;
         let (m, rh, gap) = (self.px(18.0), self.px(30.0), self.px(10.0));
-        let names = ["이미지 저장 폴더", "동영상 저장 폴더", "이미지 단축키", "동영상 단축키"];
+        let names = ["이미지 저장 폴더", "동영상 저장 폴더", "이미지 단축키", "동영상 단축키", OPEN_TEXT];
         let lw = names.iter().map(|t| tw(self.font, t)).max().unwrap_or(0) + self.px(16.0);
         let fw = self.px(330.0);
         let bw = |s: &State, t: &str| tw(s.font, t) + s.px(22.0);
@@ -138,10 +145,18 @@ impl State {
             y += rh + gap;
         }
         let width = fx + fw + self.px(8.0) + change + self.px(6.0) + reset + m;
-        y += self.px(6.0);
-        let side = self.px(16.0);
-        self.check = Rect::new(m, y + (rh - side) / 2, side, side);
-        self.hits.push((Rect::new(m, y, side + self.px(10.0) + tw(self.font, TRAY_TEXT), rh), Hit::Tray));
+        // 체크박스가 누르는 자리: 네모 + 글자
+        let cw = |s: &State, t: &str| s.px(16.0) + s.px(10.0) + tw(s.font, t);
+        // 끝난 뒤 폴더 열기: 이미지 · 동영상 따로
+        self.labels.push((Rect::new(m, y, lw, rh), OPEN_TEXT));
+        let mut x = fx;
+        for image in [true, false] {
+            let w = cw(self, kind(image));
+            self.hits.push((Rect::new(x, y, w, rh), Hit::Open(image)));
+            x += w + self.px(24.0);
+        }
+        y += rh + gap + self.px(6.0);
+        self.hits.push((Rect::new(m, y, cw(self, TRAY_TEXT), rh), Hit::Tray));
         y += rh + gap;
         for (i, image) in [true, false].into_iter().enumerate() {
             self.labels.push((Rect::new(m, y, lw, rh), names[2 + i]));
@@ -175,13 +190,18 @@ impl State {
         for &(r, hit) in &self.hits {
             let hot = self.hover == Some(hit);
             match hit {
-                Hit::Tray => {
-                    win::fill(hdc, &self.check, if hot { HOVER } else { GRAY });
-                    if self.set.tray {
-                        win::fill(hdc, &self.check.grow(-self.px(4.0)), ACCENT);
+                Hit::Tray | Hit::Open(_) => {
+                    let (on, text) = match hit {
+                        Hit::Open(image) => (self.set.open(image), kind(image)),
+                        _ => (self.set.tray, TRAY_TEXT),
+                    };
+                    let tick = self.tick(&r);
+                    win::fill(hdc, &tick, if hot { HOVER } else { GRAY });
+                    if on {
+                        win::fill(hdc, &tick.grow(-self.px(4.0)), ACCENT);
                     }
-                    let x = self.check.right() + self.px(10.0);
-                    win::draw_text(hdc, self.font, TRAY_TEXT, &Rect::new(x, r.y, r.right() - x, r.h), WHITE, false);
+                    let x = tick.right() + self.px(10.0);
+                    win::draw_text(hdc, self.font, text, &Rect::new(x, r.y, r.right() - x, r.h), WHITE, false);
                 }
                 Hit::Key(image) => {
                     let on = self.capture == Some(image);
@@ -214,6 +234,16 @@ impl State {
 }
 
 const TRAY_TEXT: &str = "백그라운드에 상주 (트레이 아이콘 · 단축키)";
+const OPEN_TEXT: &str = "끝나면 폴더 열기";
+
+/// 체크박스 옆의 글자
+fn kind(image: bool) -> &'static str {
+    if image {
+        "이미지"
+    } else {
+        "동영상"
+    }
+}
 
 unsafe fn state<'a>(hwnd: HWND) -> Option<&'a mut State> {
     (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut State).as_mut()
@@ -248,6 +278,8 @@ unsafe fn click(hwnd: HWND, hit: Hit) {
             }
         }
         Hit::Reset(image) => st.dir_mut(image).clear(),
+        Hit::Open(true) => st.set.open_image = !st.set.open_image,
+        Hit::Open(false) => st.set.open_video = !st.set.open_video,
         Hit::Tray => st.set.tray = !st.set.tray,
         Hit::Key(image) => {
             // 한 번 더 누르면 그만 받는다
@@ -390,7 +422,6 @@ pub fn show() -> Result<bool, String> {
             hits: Vec::new(),
             labels: Vec::new(),
             dirs: [Rect::new(0, 0, 0, 0); 2],
-            check: Rect::new(0, 0, 0, 0),
             note: Rect::new(0, 0, 0, 0),
             msg_r: Rect::new(0, 0, 0, 0),
             hover: None,

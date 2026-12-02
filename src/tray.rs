@@ -1,6 +1,7 @@
 //! 백그라운드 상주: 트레이 아이콘과 전역 단축키. 단축키나 아이콘을 누르면 이 실행 파일을 한 번 더 띄워
 //! 여느 때처럼 고르고 찍게 한다 — 찍는 흐름은 건드리지 않는다. 띄운 것이 끝나면 그 출력(저장한 파일 · 오류)을
-//! 알림으로 보여 주고, 알림을 누르면 탐색기에서 파일을 보여 준다(띄울 때 --no-open을 주어 탐색기가 바로 뜨지 않게 한다).
+//! 알림으로 보여 주고, 알림을 누르면 탐색기에서 파일을 보여 준다. 끝난 뒤 폴더를 바로 열지는 띄운 쪽이 환경설정을 보고 정한다
+//! (이미지 · 동영상 따로 — 상주 쪽에서 --no-open으로 막지 않는다).
 use std::mem::{size_of, zeroed};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -164,7 +165,7 @@ unsafe fn launch(st: &mut State, args: &[&str], wait: bool) {
         }
         return;
     }
-    match cmd.arg("--no-open").stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
+    match cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
         Ok(child) => {
             // 단축키 · 아이콘 입력을 받은 것은 이 프로그램이다 — 띄운 쪽이 앞 창이 될 수 있게 넘겨준다
             AllowSetForegroundWindow(child.id());
@@ -252,7 +253,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             WM_RBUTTONUP => menu(st),
             NIN_BALLOONUSERCLICK => {
                 if let Some(p) = &st.last {
-                    let _ = Command::new("explorer").arg(format!("/select,{}", p.display())).spawn();
+                    win::reveal(p);
                 }
             }
             _ => {}

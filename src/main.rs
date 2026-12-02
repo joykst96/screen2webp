@@ -91,7 +91,7 @@ struct Args {
     /// 테두리와 정지 버튼을 띄우지 않는다(--region과 --seconds가 있어야 한다)
     #[arg(long)]
     no_ui: bool,
-    /// 끝난 뒤 탐색기로 파일을 보여 주지 않는다
+    /// 끝난 뒤 탐색기로 파일을 보여 주지 않는다(환경설정에서 열기로 해 두었어도)
     #[arg(long)]
     no_open: bool,
     /// 환경설정 창을 띄운다(저장할 폴더 · 백그라운드 상주 · 단축키)
@@ -164,6 +164,11 @@ fn out_path(given: Option<&PathBuf>, image: bool, set: &Settings) -> PathBuf {
     }
 }
 
+/// 끝난 뒤 탐색기로 저장한 폴더를 여는가: 환경설정에서 켜 둔 쪽만(이미지 · 동영상 따로), --no-open을 주면 늘 열지 않는다
+fn opens(no_open: bool, image: bool, set: &Settings) -> bool {
+    !no_open && set.open(image)
+}
+
 /// fps_given: --fps를 명령줄에 직접 주었는가(주었으면 고르는 화면이 지난번 값 대신 그 값에서 시작한다)
 fn run(a: Args, fps_given: bool) -> Result<(), String> {
     if !(a.fps > 0.0) {
@@ -233,7 +238,9 @@ fn run(a: Args, fps_given: bool) -> Result<(), String> {
         return image::save_buffer(p, &rgb, region.w as u32, region.h as u32, image::ExtendedColorType::Rgb8).map_err(|e| e.to_string());
     }
     save_last(&region, picked_fps);
-    let out = out_path(a.out.as_ref(), image, &Settings::load());
+    // 고르는 화면에서 환경설정을 바꿨을 수 있다 — 고른 뒤에 읽는다
+    let set = Settings::load();
+    let out = out_path(a.out.as_ref(), image, &set);
 
     if image {
         say(&format!("영역 {}x{} (왼쪽 위 {},{})", region.w, region.h, region.x, region.y));
@@ -246,8 +253,8 @@ fn run(a: Args, fps_given: bool) -> Result<(), String> {
         if !copied {
             say("클립보드에 복사하지 못했습니다(다른 프로그램이 클립보드를 쓰고 있을 수 있습니다).");
         }
-        if !a.no_open {
-            let _ = std::process::Command::new("explorer").arg(format!("/select,{}", info.path.display())).spawn();
+        if opens(a.no_open, true, &set) {
+            win::reveal(&info.path);
         }
         return Ok(());
     }
@@ -284,8 +291,8 @@ fn run(a: Args, fps_given: bool) -> Result<(), String> {
         say(&format!("화면을 못 찍은 순간이 있었습니다({missed}번). 그 앞뒤로 찍힌 것만 담았습니다."));
     }
     report(&info);
-    if !a.no_open {
-        let _ = std::process::Command::new("explorer").arg(format!("/select,{}", info.path.display())).spawn();
+    if opens(a.no_open, false, &set) {
+        win::reveal(&info.path);
     }
     Ok(())
 }
@@ -355,5 +362,18 @@ mod tests {
         assert_eq!(out_path(None, false, &set).parent(), Some(settings::default_dir().as_path()));
         // 저장할 곳을 주면 환경설정을 따르지 않는다
         assert_eq!(out_path(Some(&PathBuf::from("a.webp")), true, &set), PathBuf::from("a.webp"));
+    }
+
+    #[test]
+    fn opens_folder() {
+        // 켜 둔 쪽만 연다(이미지 · 동영상 따로). 설정 파일이 없으면 둘 다 연다(예전 그대로)
+        let set = Settings::default();
+        assert!(opens(false, true, &set) && opens(false, false, &set));
+        let set = Settings { open_image: false, ..Settings::default() };
+        assert!(!opens(false, true, &set) && opens(false, false, &set));
+        let set = Settings { open_video: false, ..Settings::default() };
+        assert!(opens(false, true, &set) && !opens(false, false, &set));
+        // --no-open을 주면 켜 두었어도 열지 않는다
+        assert!(!opens(true, true, &Settings::default()) && !opens(true, false, &Settings::default()));
     }
 }

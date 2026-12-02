@@ -91,9 +91,20 @@ pub fn attach_console() -> bool {
 /// 이 실행 파일을 args를 주어 따로 띄운다. 핸들을 물려주지 않는다 — 물려주면 이 프로그램의 출력을 파이프로 받는 쪽이
 /// 띄운 것(상주 프로그램)이 끝날 때까지 기다리게 된다(std의 Command는 표준 입출력을 막아도 다른 핸들은 물려준다)
 pub fn spawn_detached(args: &str) -> bool {
-    use windows_sys::Win32::System::Threading::{CreateProcessW, PROCESS_INFORMATION, STARTUPINFOW};
     let Ok(exe) = std::env::current_exe() else { return false };
-    let mut cmd = wide(&format!("\"{}\" {args}", exe.display()));
+    spawn_line(&format!("\"{}\" {args}", exe.display()))
+}
+
+/// 탐색기로 저장한 폴더를 열고 그 파일을 골라 보여 준다. 이것도 핸들을 물려주지 않고 띄운다 —
+/// 상주 프로그램이 이 프로그램의 출력을 파이프로 받고 있을 때, 탐색기가 그 파이프를 쥐고 있으면 알림이 늦는다
+pub fn reveal(path: &std::path::Path) -> bool {
+    spawn_line(&format!("explorer.exe /select,\"{}\"", path.display()))
+}
+
+/// 명령줄 한 줄을 핸들을 물려주지 않고 띄운다
+fn spawn_line(line: &str) -> bool {
+    use windows_sys::Win32::System::Threading::{CreateProcessW, PROCESS_INFORMATION, STARTUPINFOW};
+    let mut cmd = wide(line);
     unsafe {
         let mut si: STARTUPINFOW = zeroed();
         si.cb = size_of::<STARTUPINFOW>() as u32;
