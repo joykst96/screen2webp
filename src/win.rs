@@ -172,7 +172,12 @@ pub fn copy_image(rgb: &[u8], w: u32, h: u32) -> bool {
 
 /// 글꼴(맑은 고딕). pt는 포인트, scale은 모니터 배율
 pub fn font(pt: f64, bold: bool, scale: f64) -> HFONT {
-    unsafe { CreateFontW(-(pt * scale * 96.0 / 72.0).round() as i32, 0, 0, 0, if bold { 700 } else { 400 }, 0, 0, 0, DEFAULT_CHARSET as u32, 0, 0, CLEARTYPE_QUALITY as u32, 0, wide("Malgun Gothic").as_ptr()) }
+    font_of("Malgun Gothic", pt, bold, scale)
+}
+
+/// 이름을 준 글꼴
+pub fn font_of(face: &str, pt: f64, bold: bool, scale: f64) -> HFONT {
+    unsafe { CreateFontW(-(pt * scale * 96.0 / 72.0).round() as i32, 0, 0, 0, if bold { 700 } else { 400 }, 0, 0, 0, DEFAULT_CHARSET as u32, 0, 0, CLEARTYPE_QUALITY as u32, 0, wide(face).as_ptr()) }
 }
 
 /// Windows의 아이콘 글꼴(Windows 11은 Segoe Fluent Icons, 10은 Segoe MDL2 Assets). px는 글자 높이(픽셀).
@@ -199,8 +204,15 @@ pub fn icon_font(px: i32) -> Option<HFONT> {
     }
 }
 
+#[cfg(test)]
+static MEASURING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// 글자의 크기(픽셀)
 pub fn text_size(hdc: HDC, font: HFONT, s: &str) -> (i32, i32) {
+    // 시험은 여러 스레드에서 한꺼번에 돈다. 그렇게 동시에 재면 드물게 틀린 너비가 나왔다(띠의 크기를 못 박은 시험이
+    // 2~3%로 394 대신 381을 받았다 — 한 스레드로 돌리면 나오지 않는다). 프로그램은 창을 그리는 스레드 하나에서만 잰다
+    #[cfg(test)]
+    let _one_at_a_time = MEASURING.lock().unwrap_or_else(|e| e.into_inner());
     unsafe {
         let old = SelectObject(hdc, font);
         let w = wide(s);
@@ -217,6 +229,122 @@ pub fn fill(hdc: HDC, r: &Rect, color: COLORREF) {
         FillRect(hdc, &RECT { left: r.x, top: r.y, right: r.right(), bottom: r.bottom() }, b);
         DeleteObject(b);
     }
+}
+
+/// GDI+를 쓸 준비를 한다(환경설정 창의 둥근 모양). 돌려준 값은 다 쓴 뒤 smooth_stop에 넘긴다. 준비하지 못하면 0 —
+/// 그때는 Smooth가 GDI의 반듯한 네모로 그린다
+pub fn smooth_start() -> usize {
+    use windows_sys::Win32::Graphics::GdiPlus::{GdiplusStartup, GdiplusStartupInput};
+    let input = GdiplusStartupInput { GdiplusVersion: 1, DebugEventCallback: 0, SuppressBackgroundThread: 0, SuppressExternalCodecs: 0 };
+    let mut token = 0usize;
+    unsafe {
+        if GdiplusStartup(&mut token, &input, null_mut()) != 0 {
+            token = 0;
+        }
+    }
+    token
+}
+
+pub fn smooth_stop(token: usize) {
+    if token != 0 {
+        unsafe { windows_sys::Win32::Graphics::GdiPlus::GdiplusShutdown(token) };
+    }
+}
+
+/// 가장자리가 매끈한 둥근 모양을 그리는 붓(GDI+). 글자는 GDI로 그리므로, 같은 DC에 섞어 그리지 않게
+/// **이것을 놓은(drop) 뒤에** 글자를 그린다. GDI+를 쓸 수 없으면(smooth_start를 부르지 않았거나 실패) 반듯한 네모로 그린다
+pub struct Smooth {
+    hdc: HDC,
+    g: *mut windows_sys::Win32::Graphics::GdiPlus::GpGraphics,
+}
+
+impl Smooth {
+    pub fn new(hdc: HDC) -> Smooth {
+        use windows_sys::Win32::Graphics::GdiPlus::*;
+        let mut g = null_mut();
+        unsafe {
+            if GdipCreateFromHDC(hdc, &mut g) == 0 && !g.is_null() {
+                // 8x8 표본: 기본(8x4)보다 모서리가 고르다
+                GdipSetSmoothingMode(g, SmoothingModeAntiAlias8x8);
+                // 픽셀의 가운데가 아니라 모서리를 좌표로 본다 — 정수 좌표의 네모가 픽셀에 딱 맞아 가장자리가 번지지 않는다
+                GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
+            } else {
+                g = null_mut();
+            }
+        }
+        Smooth { hdc, g }
+    }
+
+    /// (시험용) GDI+ 없이 그리는 붓 — 안전망(반듯한 네모)을 볼 때
+    #[cfg(test)]
+    fn plain(hdc: HDC) -> Smooth {
+        Smooth { hdc, g: null_mut() }
+    }
+
+    /// 모서리가 둥근 네모를 채운다. radius가 네모의 반보다 크면 알약 · 동그라미가 된다
+    pub fn round(&self, r: &Rect, radius: i32, color: COLORREF) {
+        use windows_sys::Win32::Graphics::GdiPlus::*;
+        if r.w <= 0 || r.h <= 0 {
+            return;
+        }
+        if self.g.is_null() {
+            return fill(self.hdc, r, color);
+        }
+        unsafe {
+            let (mut path, mut brush) = (null_mut(), null_mut());
+            if GdipCreatePath(FillModeAlternate, &mut path) != 0 || path.is_null() {
+                return fill(self.hdc, r, color);
+            }
+            let (x, y, w, h) = (r.x as f32, r.y as f32, r.w as f32, r.h as f32);
+            // 모서리 동그라미의 지름
+            let d = (2 * radius).min(r.w).min(r.h) as f32;
+            if d < 1.0 {
+                GdipAddPathRectangle(path, x, y, w, h);
+            } else {
+                // 네 모서리의 호를 차례로 넣으면 사이는 곧은 선으로 이어진다
+                GdipAddPathArc(path, x, y, d, d, 180.0, 90.0);
+                GdipAddPathArc(path, x + w - d, y, d, d, 270.0, 90.0);
+                GdipAddPathArc(path, x + w - d, y + h - d, d, d, 0.0, 90.0);
+                GdipAddPathArc(path, x, y + h - d, d, d, 90.0, 90.0);
+                GdipClosePathFigure(path);
+            }
+            // COLORREF는 0x00BBGGRR, GDI+는 0xAARRGGBB
+            let argb = 0xff00_0000 | (color & 0xff) << 16 | (color & 0xff00) | (color >> 16) & 0xff;
+            if GdipCreateSolidFill(argb, &mut brush) == 0 && !brush.is_null() {
+                GdipFillPath(self.g, brush as *mut GpBrush, path);
+                GdipDeleteBrush(brush as *mut GpBrush);
+            }
+            GdipDeletePath(path);
+        }
+    }
+
+    /// 테두리(두께 width)가 있는 둥근 네모: 테두리 색으로 채우고 그 안쪽을 다시 채운다
+    pub fn framed(&self, r: &Rect, radius: i32, width: i32, edge: COLORREF, inside: COLORREF) {
+        self.round(r, radius, edge);
+        self.round(&r.grow(-width), radius - width, inside);
+    }
+
+    /// r에 꽉 차는 동그라미
+    pub fn disc(&self, r: &Rect, color: COLORREF) {
+        self.round(r, r.w.max(r.h), color);
+    }
+}
+
+impl Drop for Smooth {
+    fn drop(&mut self) {
+        if !self.g.is_null() {
+            unsafe { windows_sys::Win32::Graphics::GdiPlus::GdipDeleteGraphics(self.g) };
+        }
+    }
+}
+
+/// Windows의 앱 모드가 밝은 쪽인가(설정 → 개인 설정 → 색 → 앱 모드). 못 읽으면 None
+pub fn apps_light() -> Option<bool> {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+    let (mut value, mut size) = (0u32, 4u32);
+    let key = wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+    let got = unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), wide("AppsUseLightTheme").as_ptr(), RRF_RT_REG_DWORD, null_mut(), &mut value as *mut u32 as *mut _, &mut size) };
+    (got == 0).then_some(value != 0)
 }
 
 /// 사각형 안에 글자를 그린다(세로 가운데). center면 가로도 가운데
@@ -396,5 +524,59 @@ mod tests {
         assert_eq!(&d[52..64], &[3, 2, 1, 6, 5, 4, 9, 8, 7, 0, 0, 0]);
         // 줄 길이가 4의 배수면 채우지 않는다
         assert_eq!(dib(&[0u8; 4 * 3], 4, 1).len(), 40 + 12);
+    }
+
+    /// 흰 바탕(40x40)에 검은 둥근 네모(4,4 32x32 · 모서리 10)를 그려 픽셀을 돌려준다(화면에는 아무것도 그리지 않는다)
+    fn rounded(smooth: bool) -> Vec<u32> {
+        unsafe {
+            let token = smooth_start();
+            assert!(token != 0, "GDI+를 준비하지 못했다");
+            let screen = GetDC(null_mut());
+            let (mem, bmp) = (CreateCompatibleDC(screen), CreateCompatibleBitmap(screen, 40, 40));
+            ReleaseDC(null_mut(), screen);
+            let old = SelectObject(mem, bmp);
+            fill(mem, &Rect::new(0, 0, 40, 40), rgb(255, 255, 255));
+            let brush = if smooth { Smooth::new(mem) } else { Smooth::plain(mem) };
+            assert_eq!(brush.g.is_null(), !smooth);
+            brush.round(&Rect::new(4, 4, 32, 32), 10, rgb(0, 0, 0));
+            drop(brush);
+            let px = (0..1600).map(|i| GetPixel(mem, i % 40, i / 40)).collect();
+            SelectObject(mem, old);
+            DeleteObject(bmp);
+            DeleteDC(mem);
+            smooth_stop(token);
+            px
+        }
+    }
+
+    #[test]
+    fn smooth_round_rect() {
+        const WHITE: u32 = 0x00ff_ffff;
+        let at = |px: &[u32], x: usize, y: usize| px[y * 40 + x];
+        let px = rounded(true);
+        // 곧은 가장자리는 픽셀에 딱 맞는다(번지지 않는다): 네모는 4~35
+        assert_eq!((at(&px, 20, 3), at(&px, 20, 4), at(&px, 20, 35), at(&px, 20, 36)), (WHITE, 0, 0, WHITE));
+        assert_eq!((at(&px, 3, 20), at(&px, 4, 20), at(&px, 35, 20), at(&px, 36, 20)), (WHITE, 0, 0, WHITE));
+        // 모서리는 깎여 있고(네 곳 모두), 깎인 자리의 가장자리는 회색으로 매끈하다
+        for (x, y) in [(4, 4), (35, 4), (4, 35), (35, 35)] {
+            assert_eq!(at(&px, x, y), WHITE, "{x},{y}");
+        }
+        assert_eq!(at(&px, 8, 8), 0);
+        assert!(px.iter().any(|&p| p != 0 && p != WHITE), "가장자리가 매끈하지 않다");
+        // 네 모서리의 깎인 모양이 반 픽셀쯤 서로 다르다(GDI+가 가장자리를 재는 방식 — 호를 베지어 곡선으로 바꿔 넣어도 같았다).
+        // 눈에 띄지 않는 차이라 그대로 둔다: 깎인 가장자리의 회색 픽셀 수만 네 모서리가 비슷한지 본다
+        let grays = |xs: std::ops::Range<usize>, ys: std::ops::Range<usize>| ys.flat_map(|y| xs.clone().map(move |x| (x, y))).filter(|&(x, y)| !matches!(at(&px, x, y), 0 | WHITE)).count();
+        let corners = [grays(0..20, 0..20), grays(20..40, 0..20), grays(0..20, 20..40), grays(20..40, 20..40)];
+        assert!(corners.iter().all(|&n| (12..=20).contains(&n)), "{corners:?}");
+        // GDI+를 쓸 수 없을 때의 안전망: 반듯한 네모(모서리까지 찬다)
+        let px = rounded(false);
+        assert_eq!((at(&px, 4, 4), at(&px, 35, 35), at(&px, 3, 3), at(&px, 36, 36)), (0, 0, WHITE, WHITE));
+        assert!(px.iter().all(|&p| p == 0 || p == WHITE));
+    }
+
+    #[test]
+    fn reads_app_mode() {
+        // Windows 10 1809부터 있는 값이다. 값이 무엇이든 읽히기만 하면 된다(없는 PC에서는 None — 그때는 어둡게 그린다)
+        let _ = apps_light();
     }
 }

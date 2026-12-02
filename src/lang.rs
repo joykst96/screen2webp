@@ -35,8 +35,10 @@ pub fn is_korean(langid: u16) -> bool {
     langid & 0x3ff == 0x12
 }
 
+/// 지금 정한다면 고를 언어(환경 변수 · 설정 파일 · Windows를 다시 읽는다). 상주 프로그램이 설정을 다시 읽을 때
+/// 시작할 때의 언어(get)와 견준다 — 달라졌으면 다시 떠야 메뉴 · 알림의 언어가 바뀐다
 #[cfg(not(test))]
-fn detect() -> Lang {
+pub fn detect() -> Lang {
     let env = std::env::var("SCREEN2WEBP_LANG").ok();
     let setting = std::fs::read_to_string(crate::settings::path()).ok().and_then(|t| crate::settings::lang_value(&t));
     // 사용자가 Windows에서 고른 표시 언어(메뉴 · 창의 글자가 나오는 언어)
@@ -61,6 +63,11 @@ thread_local! {
 #[cfg(test)]
 pub fn get() -> Lang {
     FORCED.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+pub fn detect() -> Lang {
+    get()
 }
 
 /// (시험용) 이 스레드의 언어를 l로 바꿔 놓고 f를 부른다
@@ -182,7 +189,21 @@ Examples:
     video_key = "동영상 단축키", "Video shortcut";
     open_after = "끝나면 폴더 열기", "Open folder when done";
     stay_in_tray = "백그라운드에 상주 (트레이 아이콘 · 단축키)", "Stay in the background (tray icon · shortcuts)";
-    prefs_note = "단축키는 상주 중에만 동작 · 녹화 정지는 F9", "Shortcuts work only while in the background · F9 stops a recording";
+    theme = "테마", "Theme";
+    language = "언어", "Language";
+    // 줄마다 제목 아래에 작게 적는 설명
+    image_folder_note = "무손실 webp 한 장 · img-날짜-시각.webp", "One lossless webp · img-DATE-TIME.webp";
+    video_folder_note = "움직이는 webp · rec-날짜-시각.webp", "Animated webp · rec-DATE-TIME.webp";
+    open_after_note = "저장한 파일을 탐색기에서 표시", "Show the saved file in Explorer";
+    tray_note = "단축키는 상주 중에만 동작", "Shortcuts work only while in the background";
+    image_key_note = "이미지 고르는 화면 표시", "Opens the picker for an image";
+    video_key_note = "동영상 고르는 화면 표시 · 녹화 정지는 F9", "Opens the picker for a video · F9 stops a recording";
+    theme_note = "이 창의 색 · 자동은 Windows의 앱 모드", "Colors of this window · Auto follows Windows";
+    language_note = "저장한 뒤 새로 띄우는 것부터 적용", "Applies to what you open after saving";
+    // 테마 · 언어의 칸
+    auto = "자동", "Auto";
+    theme_light = "밝게", "Light";
+    theme_dark = "어둡게", "Dark";
     change = "바꾸기", "Change";
     default_folder = "기본값", "Default";
     clear = "지우기", "Clear";
@@ -278,6 +299,10 @@ formed! {
     err_no_pngs(dir: impl Display) = "{dir}: 프레임 PNG가 없습니다.", "{dir}: no frame PNGs found.";
     err_png_size(path: impl Display) = "{path}: 크기가 다릅니다.", "{path}: the size differs.";
 }
+
+/// 언어의 이름: 환경설정 창의 언어 줄에 그 언어의 글자로 적는다(어느 언어로 보고 있든 같다)
+pub const KOREAN: &str = "한국어";
+pub const ENGLISH: &str = "English";
 
 /// 영어의 단수 · 복수
 fn frames_en(n: usize) -> &'static str {

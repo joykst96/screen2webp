@@ -25,6 +25,8 @@ const WM_RELOAD: u32 = WM_APP + 2;
 /// 띄운 녹화 · 캡처가 끝났다(lParam = Box<Done>)
 const WM_DONE: u32 = WM_APP + 3;
 const NIN_BALLOONUSERCLICK: u32 = WM_USER + 5;
+/// 언어가 바뀌어 다시 뜨기로 했는데 띄운 것이 돌고 있었다 — 그것이 끝난 뒤 알림이 보일 시간을 주고 다시 뜬다
+const TIMER_RESTART: usize = 1;
 const KEY_VIDEO: i32 = 1;
 const KEY_IMAGE: i32 = 2;
 const MENU_VIDEO: usize = 1;
@@ -51,6 +53,8 @@ struct State {
     last: Option<PathBuf>,
     /// 탐색기가 다시 떴을 때 오는 메시지(아이콘을 다시 넣어야 한다)
     taskbar_created: u32,
+    /// 설정의 언어가 시작할 때와 달라졌다 — 띄운 것이 끝나면 다시 뜬다
+    restart: bool,
 }
 
 fn find() -> HWND {
@@ -195,8 +199,26 @@ fn saved(out: &str) -> Option<(PathBuf, String)> {
     Some((PathBuf::from(lines[i]), lines.get(i + 1).copied().unwrap_or("").to_string()))
 }
 
+/// 설정을 다시 읽었을 때: 언어가 시작할 때와 달라졌는가. 언어는 프로그램이 시작할 때 한 번 정하므로(lang::get)
+/// 메뉴 · 알림의 언어를 바꾸려면 다시 떠야 한다. SCREEN2WEBP_LANG이 주어져 있으면 설정을 고쳐도 달라지지 않는다
+fn language_changed() -> bool {
+    lang::detect() != lang::get()
+}
+
+/// 스스로 끝내고 새로 띄운다(새 언어로 뜬다). 창을 먼저 없앤다 — 상주는 하나만 돌고, 새로 뜨는 쪽이
+/// 이 창이 있는지로 그것을 본다. 창을 없애면 단축키 · 아이콘도 놓는다(WM_DESTROY)
+unsafe fn restart(st: &mut State) {
+    st.restart = false;
+    DestroyWindow(st.hwnd);
+    spawn();
+}
+
 unsafe fn finished(st: &mut State, done: Done) {
     st.busy = false;
+    if st.restart {
+        // 방금 띄운 알림(저장한 파일)이 보일 시간을 준 뒤에 다시 뜬다 — 아이콘을 지우면 알림도 사라진다
+        SetTimer(st.hwnd, TIMER_RESTART, 6000, None);
+    }
     if !done.ok {
         let why = done.err.trim();
         balloon(st, "screen2webp", if why.is_empty() { lang::capture_failed() } else { why }, true);
@@ -263,10 +285,28 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         WM_RELOAD => {
             unregister(st);
             st.set = Settings::load();
-            if st.set.tray {
+            if !st.set.tray {
+                DestroyWindow(hwnd);
+            } else if !language_changed() {
+                st.restart = false;
+                announce(st);
+            } else if st.busy {
+                // 띄운 것(고르는 화면 · 녹화)이 돌고 있다: 그 결과를 알림으로 보여 준 뒤에 다시 뜬다(finished)
+                st.restart = true;
                 announce(st);
             } else {
-                DestroyWindow(hwnd);
+                restart(st);
+            }
+        }
+        WM_TIMER if w == TIMER_RESTART => {
+            KillTimer(hwnd, TIMER_RESTART);
+            // 기다리는 사이에 또 띄웠으면 그것이 끝난 뒤로 미룬다. 그사이 언어를 되돌렸으면 그만둔다
+            if st.restart && !st.busy {
+                if st.set.tray && language_changed() {
+                    restart(st);
+                } else {
+                    st.restart = false;
+                }
             }
         }
         WM_DONE => finished(st, *Box::from_raw(l as *mut Done)),
@@ -296,7 +336,7 @@ pub fn run() -> Result<(), String> {
         if hwnd.is_null() {
             return Err(lang::err_tray_window().into());
         }
-        let mut st = Box::new(State { hwnd, icon: win::app_icon(GetSystemMetrics(SM_CXSMICON)), big: win::app_icon(GetSystemMetrics(SM_CXICON)), set: Settings::load(), busy: false, last: None, taskbar_created: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) });
+        let mut st = Box::new(State { hwnd, icon: win::app_icon(GetSystemMetrics(SM_CXSMICON)), big: win::app_icon(GetSystemMetrics(SM_CXICON)), set: Settings::load(), busy: false, last: None, taskbar_created: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()), restart: false });
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, &mut *st as *mut State as isize);
         add_icon(&st);
         announce(&st);
