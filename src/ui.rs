@@ -237,6 +237,27 @@ unsafe fn tick(hwnd: HWND, st: &mut State) {
     }
 }
 
+/// 정지 띠의 크기와 그 안의 자리
+struct BarLayout {
+    size: (i32, i32),
+    label: Rect,
+    stop: Rect,
+    cancel: Rect,
+}
+
+/// 정지 띠 안의 자리: 녹화 중 글자 · 정지 · 취소. 글자 자리는 가장 길 때(WIDEST)로 잡는다
+fn bar_layout(hdc: HDC, bold: HFONT, plain: HFONT, scale: f64, stop_text: &str) -> BarLayout {
+    let px = |v: f64| (v * scale).round() as i32;
+    let (lw, lh) = win::text_size(hdc, bold, WIDEST);
+    let bh = lh + px(14.0);
+    let (sw, _) = win::text_size(hdc, bold, stop_text);
+    let (cw, _) = win::text_size(hdc, plain, "취소");
+    let label = Rect::new(px(10.0), 0, lw, bh);
+    let stop = Rect::new(label.right() + px(10.0), px(5.0), sw + px(22.0), bh - px(10.0));
+    let cancel = Rect::new(stop.right() + px(6.0), px(5.0), cw + px(18.0), bh - px(10.0));
+    BarLayout { size: (cancel.right() + px(8.0), bh), label, stop, cancel }
+}
+
 fn popup(class: &str, r: Rect) -> HWND {
     unsafe { CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, wide(class).as_ptr(), wide("screen2webp").as_ptr(), WS_POPUP, r.x, r.y, r.w, r.h, null_mut(), null_mut(), win::hinstance(), null()) }
 }
@@ -246,26 +267,18 @@ pub fn record(cap: capture::Options, key: &str, seconds: f64, mons: &[Monitor], 
     let (mods, vk) = parse_key(key)?;
     let region = cap.region;
     let scale = geom::home_monitor(&region, mons).map_or(1.0, |m| m.scale);
-    let px = |v: f64| (v * scale).round() as i32;
     unsafe {
         win::register_class("screen2webp.border", Some(DefWindowProcW), IDC_ARROW, CreateSolidBrush(win::RED));
         win::register_class("screen2webp.bar", Some(bar_proc), IDC_ARROW, null_mut());
 
-        // 띠의 크기를 잰다
         let (bold, plain) = (win::font(10.0, true, scale), win::font(10.0, false, scale));
-        let hdc = GetDC(null_mut());
-        let (lw, lh) = win::text_size(hdc, bold, WIDEST);
-        let bh = lh + px(14.0);
         let bar = popup("screen2webp.bar", Rect::new(0, 0, 10, 10));
         let hot = RegisterHotKey(bar, 1, mods | MOD_NOREPEAT, vk) != 0;
         let stop_text = if hot { format!("■ 정지 ({})", key.to_uppercase()) } else { "■ 정지".to_string() };
-        let (sw, _) = win::text_size(hdc, bold, &stop_text);
-        let (cw, _) = win::text_size(hdc, plain, "취소");
+        // 띠의 크기를 잰다
+        let hdc = GetDC(null_mut());
+        let BarLayout { size: (bw, bh), label: r_label, stop: r_stop, cancel: r_cancel } = bar_layout(hdc, bold, plain, scale, &stop_text);
         ReleaseDC(null_mut(), hdc);
-        let r_label = Rect::new(px(10.0), 0, lw, bh);
-        let r_stop = Rect::new(r_label.right() + px(10.0), px(5.0), sw + px(22.0), bh - px(10.0));
-        let r_cancel = Rect::new(r_stop.right() + px(6.0), px(5.0), cw + px(18.0), bh - px(10.0));
-        let bw = r_cancel.right() + px(8.0);
 
         let spot = geom::place_bar(&region, bw, bh, mons, T, 6);
         let fail = |msg: String| {
@@ -356,5 +369,28 @@ mod tests {
         assert_eq!(key_label("ctrl+shift+f9"), "Ctrl+Shift+F9");
         assert_eq!(key_label("alt+r"), "Alt+R");
         assert_eq!(key_label("pause"), "Pause");
+    }
+
+    /// 화면 DC와 띠의 글꼴 둘(굵은 · 보통, 배율 100%)을 주고 f를 부른다. 창은 띄우지 않는다
+    fn with_fonts<T>(f: impl FnOnce(HDC, HFONT, HFONT) -> T) -> T {
+        unsafe {
+            let hdc = GetDC(null_mut());
+            let (bold, plain) = (win::font(10.0, true, 1.0), win::font(10.0, false, 1.0));
+            let out = f(hdc, bold, plain);
+            DeleteObject(bold);
+            DeleteObject(plain);
+            ReleaseDC(null_mut(), hdc);
+            out
+        }
+    }
+
+    /// 정지 띠의 크기(배율 100%). 글자가 가장 길 때로 잰 값이라 녹화 중에 바뀌지 않는다
+    #[test]
+    fn bar_size() {
+        with_fonts(|hdc, bold, plain| {
+            assert_eq!(bar_layout(hdc, bold, plain, 1.0, "■ 정지 (F9)").size, (394, 31));
+            // 단축키를 못 잡았을 때
+            assert_eq!(bar_layout(hdc, bold, plain, 1.0, "■ 정지").size, (364, 31));
+        });
     }
 }

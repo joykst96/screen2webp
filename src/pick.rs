@@ -690,6 +690,81 @@ unsafe extern "system" fn go_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
     0
 }
 
+/// 녹화 띠의 크기와 그 안의 자리
+struct GoLayout {
+    size: (i32, i32),
+    rec: Rect,
+    minus: Rect,
+    fps: Rect,
+    plus: Rect,
+    cancel: Rect,
+}
+
+/// 녹화 띠 안의 자리(정지 띠와 같은 치수): 녹화 · − 초당 N프레임 + · 취소. fps는 처음 보여 줄 프레임 수
+fn go_layout(hdc: HDC, bold: HFONT, font: HFONT, scale: f64, fps: f64) -> GoLayout {
+    let px = |v: f64| (v * scale).round() as i32;
+    let (rw, rh) = win::text_size(hdc, bold, GO_TEXT);
+    let (cw, _) = win::text_size(hdc, font, "취소");
+    // 프레임 수의 자리는 글자가 가장 길 때로 잡는다(바꿔도 단추가 움직이지 않게)
+    let fw = win::text_size(hdc, font, &fps_text(30.0)).0.max(win::text_size(hdc, font, &fps_text(fps)).0);
+    let gh = rh + px(14.0);
+    let (top, ih) = (px(5.0), gh - px(10.0));
+    let rec = Rect::new(px(5.0), top, rw + px(22.0), ih);
+    let minus = Rect::new(rec.right() + px(10.0), top, ih, ih);
+    let fps = Rect::new(minus.right(), top, fw + px(12.0), ih);
+    let plus = Rect::new(fps.right(), top, ih, ih);
+    let cancel = Rect::new(plus.right() + px(10.0), top, cw + px(18.0), ih);
+    GoLayout { size: (cancel.right() + px(5.0), gh), rec, minus, fps, plus, cancel }
+}
+
+/// 위쪽 띠의 크기와 그 안의 자리
+struct ToolLayout {
+    size: (i32, i32),
+    buttons: Vec<Button>,
+    /// 종류(동영상 · 이미지)와 방식 사이의 금
+    sep: Rect,
+    /// 안내 글자의 자리
+    hint: Rect,
+}
+
+/// 위쪽 띠의 단추를 늘어놓는다: 동영상 · 이미지 | 사각형 · 창 · 전체 화면 · (지난 영역) · 설정 · 닫기
+fn tool_layout(hdc: HDC, font: HFONT, small: HFONT, scale: f64, last: bool) -> ToolLayout {
+    let px = |v: f64| (v * scale).round() as i32;
+    let (m, bh) = (px(6.0), px(36.0));
+    let mut x = m;
+    let mut items: Vec<(Act, &'static str)> = vec![(Act::Kind(Kind::Video), "동영상"), (Act::Kind(Kind::Image), "이미지"), (Act::Mode(Mode::Rect), "사각형"), (Act::Mode(Mode::Window), "창"), (Act::Mode(Mode::Screen), "전체 화면")];
+    if last {
+        items.push((Act::Last, "지난 영역"));
+    }
+    items.push((Act::Settings, ""));
+    items.push((Act::Close, ""));
+    let mut buttons = Vec::new();
+    let mut sep = Rect::new(0, 0, 0, 0);
+    for (act, text) in items {
+        let w = if text.is_empty() { px(40.0) } else { px(12.0 + 16.0 + 8.0 + 14.0) + win::text_size(hdc, font, text).0 };
+        if act == Act::Settings {
+            x += px(6.0);
+        }
+        buttons.push(Button { r: Rect::new(x, m, w, bh), act, text });
+        x += w + px(2.0);
+        if act == Act::Kind(Kind::Image) {
+            // 종류와 방식 사이의 금
+            sep = Rect::new(x + px(4.0), m + px(8.0), px(1.0).max(1), bh - px(16.0));
+            x += px(11.0);
+        }
+    }
+    // 띠의 너비는 단추들과 가장 긴 안내 글자 가운데 넓은 쪽. 단추들은 가운데로 민다
+    let hints = [Kind::Video, Kind::Image].into_iter().flat_map(|k| [Mode::Rect, Mode::Window, Mode::Screen].into_iter().flat_map(move |m| [hint(k, m, false), hint(k, m, true)]));
+    let need = hints.map(|t| win::text_size(hdc, small, t).0).max().unwrap_or(0) + px(24.0);
+    let used = x - px(2.0) + m;
+    let (tw, th) = (used.max(need), m + bh + px(24.0));
+    for b in &mut buttons {
+        b.r.x += (tw - used) / 2;
+    }
+    sep.x += (tw - used) / 2;
+    ToolLayout { size: (tw, th), buttons, sep, hint: Rect::new(0, m + bh, tw, px(22.0)) }
+}
+
 /// 고르는 화면에서 고른 것
 pub struct Picked {
     pub region: Rect,
@@ -781,53 +856,12 @@ pub fn pick(mons: &[Monitor], last: Option<Rect>, fps: f64, image: bool) -> Pick
             bold: win::font(10.0, true, scale),
         });
 
-        // 녹화 띠 안의 자리(정지 띠와 같은 치수): 녹화 · − 초당 N프레임 + · 취소
-        let (rw, rh) = win::text_size(screen, st.bold, GO_TEXT);
-        let (cw, _) = win::text_size(screen, st.font, "취소");
-        // 프레임 수의 자리는 글자가 가장 길 때로 잡는다(바꿔도 단추가 움직이지 않게)
-        let fw = win::text_size(screen, st.font, &fps_text(30.0)).0.max(win::text_size(screen, st.font, &fps_text(fps)).0);
-        let gh = rh + st.px(14.0);
-        let (top, ih) = (st.px(5.0), gh - st.px(10.0));
-        st.go_rec = Rect::new(st.px(5.0), top, rw + st.px(22.0), ih);
-        st.go_minus = Rect::new(st.go_rec.right() + st.px(10.0), top, ih, ih);
-        st.go_fps = Rect::new(st.go_minus.right(), top, fw + st.px(12.0), ih);
-        st.go_plus = Rect::new(st.go_fps.right(), top, ih, ih);
-        st.go_cancel = Rect::new(st.go_plus.right() + st.px(10.0), top, cw + st.px(18.0), ih);
-        st.go_size = (st.go_cancel.right() + st.px(5.0), gh);
-
-        // 띠의 단추를 늘어놓는다: 동영상 · 이미지 | 사각형 · 창 · 전체 화면 · (지난 영역) · 설정 · 닫기
-        let (m, bh) = (st.px(6.0), st.px(36.0));
-        let mut x = m;
-        let mut items: Vec<(Act, &'static str)> = vec![(Act::Kind(Kind::Video), "동영상"), (Act::Kind(Kind::Image), "이미지"), (Act::Mode(Mode::Rect), "사각형"), (Act::Mode(Mode::Window), "창"), (Act::Mode(Mode::Screen), "전체 화면")];
-        if last.is_some() {
-            items.push((Act::Last, "지난 영역"));
-        }
-        items.push((Act::Settings, ""));
-        items.push((Act::Close, ""));
-        for (act, text) in items {
-            let w = if text.is_empty() { st.px(40.0) } else { st.px(12.0 + 16.0 + 8.0 + 14.0) + win::text_size(screen, st.font, text).0 };
-            if act == Act::Settings {
-                x += st.px(6.0);
-            }
-            st.buttons.push(Button { r: Rect::new(x, m, w, bh), act, text });
-            x += w + st.px(2.0);
-            if act == Act::Kind(Kind::Image) {
-                // 종류와 방식 사이의 금
-                st.sep = Rect::new(x + st.px(4.0), m + st.px(8.0), st.px(1.0).max(1), bh - st.px(16.0));
-                x += st.px(11.0);
-            }
-        }
-        // 띠의 너비는 단추들과 가장 긴 안내 글자 가운데 넓은 쪽. 단추들은 가운데로 민다
-        let hints = [Kind::Video, Kind::Image].into_iter().flat_map(|k| [Mode::Rect, Mode::Window, Mode::Screen].into_iter().flat_map(move |m| [hint(k, m, false), hint(k, m, true)]));
-        let need = hints.map(|t| win::text_size(screen, st.small, t).0).max().unwrap_or(0) + st.px(24.0);
+        let g = go_layout(screen, st.bold, st.font, scale, fps);
+        (st.go_size, st.go_rec, st.go_minus, st.go_fps, st.go_plus, st.go_cancel) = (g.size, g.rec, g.minus, g.fps, g.plus, g.cancel);
+        let t = tool_layout(screen, st.font, st.small, scale, last.is_some());
         ReleaseDC(null_mut(), screen);
-        let used = x - st.px(2.0) + m;
-        let (tw, th) = (used.max(need), m + bh + st.px(24.0));
-        for b in &mut st.buttons {
-            b.r.x += (tw - used) / 2;
-        }
-        st.sep.x += (tw - used) / 2;
-        st.hint = Rect::new(0, m + bh, tw, st.px(22.0));
+        let (tw, th) = t.size;
+        (st.buttons, st.sep, st.hint) = (t.buttons, t.sep, t.hint);
 
         let stp = &mut *st as *mut State;
         SetWindowLongPtrW(overlay, GWLP_USERDATA, stp as isize);
@@ -894,5 +928,47 @@ mod tests {
         assert_eq!(step_fps(0.5, -1), 0.5);
         assert_eq!(fps_text(8.0), "초당 8프레임");
         assert_eq!(fps_text(7.5), "초당 7.5프레임");
+    }
+
+    /// 화면 DC와 띠의 글꼴 셋(보통 · 작은 · 굵은, 배율 100%)을 주고 f를 부른다. 창은 띄우지 않는다
+    fn with_fonts<T>(f: impl FnOnce(HDC, HFONT, HFONT, HFONT) -> T) -> T {
+        unsafe {
+            let hdc = GetDC(null_mut());
+            let fonts = [win::font(10.0, false, 1.0), win::font(9.0, false, 1.0), win::font(10.0, true, 1.0)];
+            let out = f(hdc, fonts[0], fonts[1], fonts[2]);
+            for font in fonts {
+                DeleteObject(font);
+            }
+            ReleaseDC(null_mut(), hdc);
+            out
+        }
+    }
+
+    /// 위쪽 띠에서 단추의 자리를 오른쪽 끝부터 잰 것: (가까운 쪽, 먼 쪽)
+    fn from_right(t: &ToolLayout, act: Act) -> Option<(i32, i32)> {
+        t.buttons.iter().find(|b| b.act == act).map(|b| (t.size.0 - b.r.right(), t.size.0 - b.r.x))
+    }
+
+    /// 위쪽 띠 · 녹화 띠의 크기와 단추 자리(배율 100%) — 창에 메시지를 보내 시험할 때 기대는 값이다
+    #[test]
+    fn bar_sizes() {
+        with_fonts(|hdc, font, small, bold| {
+            // 위쪽 띠: 지난 영역이 있으면 667x66. 오른쪽부터 닫기 6~46 · 설정 48~88 · 지난 영역 96~
+            let t = tool_layout(hdc, font, small, 1.0, true);
+            assert_eq!(t.size, (667, 66));
+            assert_eq!(from_right(&t, Act::Close), Some((6, 46)));
+            assert_eq!(from_right(&t, Act::Settings), Some((48, 88)));
+            assert_eq!(from_right(&t, Act::Last).map(|v| v.0), Some(96));
+            let t = tool_layout(hdc, font, small, 1.0, false);
+            assert_eq!(t.size, (558, 66));
+            assert_eq!(from_right(&t, Act::Close), Some((6, 46)));
+            assert_eq!(from_right(&t, Act::Settings), Some((48, 88)));
+            // 녹화 띠: 325x31, 녹화 단추가 맨 왼쪽(띠의 (15,15)를 눌러 녹화한다)
+            let g = go_layout(hdc, bold, font, 1.0, 8.0);
+            assert_eq!(g.size, (325, 31));
+            assert!(g.rec.contains(15, 15));
+            // 프레임 수를 끝까지 올려도 띠가 넓어지지 않는다
+            assert_eq!(go_layout(hdc, bold, font, 1.0, 30.0).size, g.size);
+        });
     }
 }

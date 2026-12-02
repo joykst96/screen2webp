@@ -504,4 +504,42 @@ mod tests {
         // 둘 다 비워 두는 것은 된다(단축키 없이 트레이 아이콘만 쓴다)
         assert_eq!(problem(&Settings { key_video: String::new(), key_image: String::new(), ..ok }), None);
     }
+
+    /// 시험용 창 상태(배율 100%, 설정은 기본값)
+    fn fresh() -> State {
+        State { set: Settings::default(), scale: 1.0, hits: Vec::new(), labels: Vec::new(), dirs: [Rect::new(0, 0, 0, 0); 2], note: Rect::new(0, 0, 0, 0), msg_r: Rect::new(0, 0, 0, 0), hover: None, capture: None, mods: 0, msg: String::new(), saved: false, font: win::font(10.0, false, 1.0), bold: win::font(10.0, true, 1.0), small: win::font(9.0, false, 1.0) }
+    }
+
+    /// 자리를 잡은 창 상태와 창 안쪽의 크기. 창은 띄우지 않는다
+    fn laid_out() -> (State, (i32, i32)) {
+        unsafe {
+            let hdc = GetDC(null_mut());
+            let mut st = fresh();
+            let size = st.layout(hdc);
+            ReleaseDC(null_mut(), hdc);
+            for f in [st.font, st.bold, st.small] {
+                DeleteObject(f);
+            }
+            (st, size)
+        }
+    }
+
+    /// 단추의 가운데(SCREEN2WEBP_LAYOUT이 찍는 자리)
+    fn center(st: &State, hit: Hit) -> Option<(i32, i32)> {
+        st.hits.iter().find(|(_, h)| *h == hit).map(|(r, _)| (r.x + r.w / 2, r.y + r.h / 2))
+    }
+
+    /// 창 안쪽의 크기와 단추 자리(배율 100%) — 창에 메시지를 보내 시험할 때 기대는 값이다
+    #[test]
+    fn window_layout() {
+        let (st, size) = laid_out();
+        // 창틀(16x39)까지 635x381
+        assert_eq!(size, (619, 342));
+        assert_eq!(center(&st, Hit::Open(true)), Some((167, 113)));
+        assert_eq!(center(&st, Hit::Open(false)), Some((256, 113)));
+        assert_eq!(center(&st, Hit::Tray), Some((159, 159)));
+        assert_eq!(center(&st, Hit::Key(true)), Some((220, 199)));
+        assert_eq!(center(&st, Hit::Save), Some((508, 309)));
+        assert_eq!(center(&st, Hit::Cancel), Some((574, 309)));
+    }
 }
